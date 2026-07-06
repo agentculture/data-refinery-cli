@@ -298,7 +298,7 @@ def split_items(
     order = list(range(len(items)))
     # A deterministic, seeded reproducible shuffle for a dataset split, never a
     # security/cryptographic use of randomness.
-    random.Random(seed).shuffle(order)  # nosec B311  # NOSONAR: non-crypto seeded split
+    random.Random(seed).shuffle(order)  # nosec B311  (Sonar S2245 waived in sonar cfg)
     shuffled = [items[i] for i in order]
     train_fraction = a / (a + b)
     train_size = round(len(shuffled) * train_fraction)
