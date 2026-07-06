@@ -6,8 +6,8 @@ shape, exit-code meaning, or the image tag scheme requires a **version bump** in
 [`pyproject.toml`](../pyproject.toml) (the `version-check` CI job enforces a bump
 on every PR).
 
-- **Contract version:** `3` (Wave 3 — adds the store-migration endpoint to the
-  Wave 2 store + data-quality surface).
+- **Contract version:** `4` (Wave 4 — adds the `refine` surface: graded
+  colleague work items to sloth-ready training data, with provenance).
 - **Package version pinned by a consumer:** see `pyproject.toml` `version`.
 
 ## Wave 1 — the storage stack (stable)
@@ -170,6 +170,138 @@ write path.
   and leaves the original file untouched. Never a traceback.
 - **Files granularity only** today — `mongo` (vectors) / `neo4j` (graph)
   migration are a later granularity and exit `1` with a `hint:`.
+
+## Wave 4 — `refine`: graded colleague work items to training data (stable)
+
+Turns a `colleague feedback export` JSONL stream (one graded work item per
+line) into a sloth-ready **chat**-schema train/eval split plus a provenance
+`lineage.json` (agentculture/data-refinery-cli#14). Stdlib only: no network,
+no LLM call is made by data-refinery itself.
+
+### Input line shape (one JSON object per line)
+
+```json
+{
+  "task_id": "t-abc123",
+  "request": "...",
+  "summary": "...",
+  "rating": 4,
+  "notes": "...",
+  "status": "ok",
+  "at": "2026-07-05T12:00:00+00:00",
+  "stats": {"steps": 6, "files_changed": 2, "bytes_written": 1345}
+}
+```
+
+`task_id`/`request`/`summary`/`status` are strings; `at` is a non-empty string
+(carried verbatim into lineage as `exported_at`). `rating` is an int `1`-`5`
+**or** `null` — an ungraded work item (colleague's own feedback store reads
+back an ungraded item as `None`, never an error; this mirrors that). `notes`
+and `stats` are optional; when present their fields are type-checked but never
+required. A line that fails this shape check (bad JSON, wrong types, an
+out-of-range rating, a non-int `stats` field) is a **malformed** line: it is
+skipped with one diagnostic on stderr and counted in `malformed_count` — never
+silently dropped.
+
+### `data-refinery refine dataset`
+
+```text
+data-refinery refine dataset --from <graded.jsonl> [--schema chat]
+    [--min-rating N] [--split A/B] [--seed N] --out <dir> [--json]
+```
+
+Defaults: `--schema chat` (the only schema supported today), `--min-rating 4`,
+`--split 90/10`, `--seed 0`.
+
+**Filter** (never enters the dataset silently): a line is kept iff
+`status == "ok"` **and** `rating` is graded (non-`null`) **and**
+`rating >= --min-rating`.
+
+**Map** (chat schema) — one example per kept line:
+
+```json
+{"messages": [
+  {"role": "user", "content": "<request>"},
+  {"role": "assistant", "content": "<summary>"}
+]}
+```
+
+The emitted record has **only** the `"messages"` key (matching
+`sloth.tune.datasets`'s chat-schema validator exactly — `sloth validate`
+accepts the output verbatim).
+
+**Dedup** — examples with identical mapped content (by sha256, the same
+same-hash primitive `data-refinery dedup` runs over the store) collapse to one
+survivor (first occurrence kept), **before** the split.
+
+**Split** — a deterministic seeded shuffle (`--seed`) of the deduped examples,
+then a straight slice by `--split`'s ratio (`A/(A+B)` to train, the remainder
+to eval). Train and eval are **disjoint by construction**: slicing a shuffled
+list cannot place the same element in both halves. The same input, the same
+`--seed`, and the same flags always reproduce byte-identical output.
+
+Writes three files under `--out`:
+
+- `train.jsonl` / `eval.jsonl` — one chat-schema example per line.
+- `lineage.json`:
+
+```json
+{
+  "examples": [
+    {"source": "colleague", "task_id": "t-abc123", "rating": 4,
+     "content_sha256": "...", "exported_at": "2026-07-05T12:00:00+00:00"}
+  ],
+  "aggregate": {
+    "input_count": 12, "malformed_count": 1, "filtered_count": 3,
+    "duplicates_removed": 1, "kept_count": 7,
+    "grade_distribution": {"1": 0, "2": 1, "3": 2, "4": 3, "5": 5},
+    "min_rating": 4, "split": "90/10", "seed": 0,
+    "train_size": 6, "eval_size": 1,
+    "train_sha256": "...", "eval_sha256": "..."
+  }
+}
+```
+
+`grade_distribution` tallies every *valid* parsed line's rating (graded or
+not, regardless of `--min-rating`) — the full grading spread, zero-filled for
+every bucket `1`-`5`. `train_sha256`/`eval_sha256` are `sha256` over the
+exact bytes of the emitted `train.jsonl`/`eval.jsonl` (integrity-style, the
+same primitive the store's envelope hash uses).
+
+### `data-refinery refine lineage`
+
+```text
+data-refinery refine lineage --dataset <dir> [--json]
+```
+
+Reads back `<dir>/lineage.json` verbatim. Exits `1` with a `hint:` when
+`lineage.json` is absent (an "unknown path" user error, same convention as
+every other verb); a corrupt `lineage.json` exits `2` (environment fault).
+
+### Invariants the consumer can rely on
+
+- **No silent admission** — an ungraded, non-`"ok"`-status, or
+  below-threshold line never becomes a training example; a malformed line is
+  always both diagnosed (stderr) and counted (`malformed_count`).
+- **Disjoint split** — no `content_sha256` appears in both `train.jsonl` and
+  `eval.jsonl`.
+- **Determinism** — identical `--from`/flags/`--seed` reproduce byte-identical
+  `train.jsonl`/`eval.jsonl`/`lineage.json`.
+- **sloth-ready** — the `chat` schema output matches
+  `sloth.tune.datasets.validate_dataset(schema="chat")` exactly.
+
+### Honest limits
+
+- `--schema chat` is the only schema today; a `task`-schema mapping (colleague
+  work items don't carry a natural `task`/`input`/`expected_output` split) is
+  a documented follow-up, not built.
+- A dataset small enough that a split ratio rounds one side to zero examples
+  is not rejected — `refine dataset` reports the true sizes; `sloth validate`
+  itself rejects an empty JSONL file, so a consumer validating a too-small
+  split will see that failure downstream, not from `refine`.
+- `--min-rating` and `--split` accept any integer inputs `refine dataset` can
+  reason about (e.g. a `--split` where one side is `0`); there is no floor
+  enforcing both `train`/`eval` be non-empty.
 
 ## Versioning policy
 

@@ -68,6 +68,7 @@ def _build_parser() -> argparse.ArgumentParser:
     from data_refinery.cli._commands import learn as _learn_cmd
     from data_refinery.cli._commands import overview as _overview_cmd
     from data_refinery.cli._commands import quality as _quality_cmd
+    from data_refinery.cli._commands import refine as _refine_group
     from data_refinery.cli._commands import stack as _stack_group
     from data_refinery.cli._commands import store as _store_group
     from data_refinery.cli._commands import whoami as _whoami_cmd
@@ -94,6 +95,7 @@ def _build_parser() -> argparse.ArgumentParser:
     _stack_group.register(sub)
     _store_group.register(sub)
     _quality_cmd.register(sub)
+    _refine_group.register(sub)
     # Register your own noun groups here:
     #   from data_refinery.cli._commands import my_noun as _my_noun_group
     #   _my_noun_group.register(sub)

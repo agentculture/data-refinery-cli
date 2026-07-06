@@ -36,6 +36,8 @@ Commands
   data-refinery dedup              Collapse same-hash duplicates (idempotent).
   data-refinery integrity          Check stored hash matches sha256(content).
   data-refinery freshness          Report age/staleness facts from metadata.
+  data-refinery refine dataset     Graded colleague work items -> train/eval JSONL.
+  data-refinery refine lineage     Read back a dataset's lineage.json.
 
 Machine-readable output
 -----------------------
@@ -73,6 +75,14 @@ def _as_json_payload() -> dict[str, object]:
             {"path": ["dedup"], "summary": "Collapse same-hash duplicates (idempotent)."},
             {"path": ["integrity"], "summary": "Check stored hash matches sha256(content)."},
             {"path": ["freshness"], "summary": "Report age/staleness facts from metadata."},
+            {
+                "path": ["refine", "dataset"],
+                "summary": "Graded colleague work items -> sloth-ready train/eval JSONL + lineage.",
+            },
+            {
+                "path": ["refine", "lineage"],
+                "summary": "Read back a dataset directory's lineage.json.",
+            },
         ],
         "exit_codes": {
             "0": "success",

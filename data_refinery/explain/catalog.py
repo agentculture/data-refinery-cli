@@ -36,6 +36,8 @@ mongo/neo4j store backends live behind the optional `[store]` extra.
 - `data-refinery dedup` — collapse same-hash-same-scope duplicates (idempotent).
 - `data-refinery integrity` — check every stored hash matches sha256(content).
 - `data-refinery freshness` — report age/staleness facts from a metadata timestamp.
+- `data-refinery refine dataset` — graded colleague work items to sloth-ready train/eval JSONL.
+- `data-refinery refine lineage` — read back a dataset's lineage.json.
 
 ## Exit-code policy
 
@@ -266,6 +268,69 @@ where its timestamp lives.
 """
 
 
+_REFINE = """\
+# data-refinery refine
+
+Turns a `colleague feedback export` JSONL stream (one graded work item per
+line) into a sloth-ready **chat**-schema train/eval split plus a provenance
+`lineage.json` — the S6 leg of the colleague/data-refinery/unsloth "refine"
+arc (agentculture/data-refinery-cli#14). Stdlib only: no network, no LLM.
+
+## Input line shape
+
+```json
+{"task_id": "...", "request": "...", "summary": "...",
+ "rating": 4, "notes": "...", "status": "ok",
+ "at": "2026-07-05T12:00:00+00:00",
+ "stats": {"steps": 6, "files_changed": 2, "bytes_written": 1345}}
+```
+
+`rating` is an int `1`-`5` **or** `null` (an ungraded work item — colleague's
+own feedback store reads back an ungraded item as `None`, never an error).
+`notes`/`stats` are optional. A malformed line (bad JSON, wrong types, an
+out-of-range rating) is skipped with **one** stderr diagnostic — never
+silently dropped — and counted in `malformed_count`.
+
+## `data-refinery refine dataset`
+
+    data-refinery refine dataset --from graded.jsonl --out ./dataset --json
+
+Flags: `--from <path>` (required), `--schema chat` (default + only schema
+today), `--min-rating N` (default `4`), `--split A/B` (default `90/10`),
+`--seed N` (default `0`), `--out <dir>` (required).
+
+- **Filter:** kept iff `status == "ok"` **and** `rating` is graded (non-null)
+  **and** `>= --min-rating` — an ungraded or below-threshold line is filtered,
+  never enters the dataset silently.
+- **Map:** `{"messages": [{"role": "user", "content": <request>},
+  {"role": "assistant", "content": <summary>}]}` — matches
+  `sloth.tune.datasets` chat-schema validation exactly (`sloth validate`
+  accepts the output).
+- **Dedup:** by content hash, before splitting (reuses the same
+  same-hash-same-scope primitive `data-refinery dedup` runs over the store).
+- **Split:** a deterministic seeded shuffle (`--seed`) then a straight slice by
+  `--split` — train/eval are **disjoint by construction**.
+
+Writes `train.jsonl`, `eval.jsonl`, and `lineage.json` under `--out`.
+
+## `data-refinery refine lineage`
+
+    data-refinery refine lineage --dataset ./dataset --json
+
+Reads back `<dataset>/lineage.json`: per-example provenance
+(`{source: "colleague", task_id, rating, content_sha256, exported_at}`) plus an
+aggregate (input/malformed/filtered/duplicate counts, grade distribution,
+split sizes, seed, min_rating, and the sha256 of both emitted files). Exits `1`
+with a `hint:` if `lineage.json` is absent.
+
+## Usage
+
+    data-refinery refine dataset --from graded.jsonl --min-rating 4 \\
+        --split 90/10 --out ./dataset --json
+    data-refinery refine lineage --dataset ./dataset --json
+"""
+
+
 ENTRIES: dict[tuple[str, ...], str] = {
     (): _ROOT,
     ("data-refinery",): _ROOT,
@@ -293,4 +358,8 @@ ENTRIES: dict[tuple[str, ...], str] = {
     ("dedup",): _DEDUP,
     ("integrity",): _INTEGRITY,
     ("freshness",): _FRESHNESS,
+    ("refine",): _REFINE,
+    ("refine", "dataset"): _REFINE,
+    ("refine", "lineage"): _REFINE,
+    ("refine", "overview"): _REFINE,
 }

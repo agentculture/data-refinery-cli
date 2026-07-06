@@ -33,6 +33,7 @@ _VERBS = [
     "stack up|down|status — manage the storage substrate (mongo + neo4j)",
     "store put|get|list — put/get/list opaque envelopes in the store",
     "validate|dedup|integrity|freshness — data-quality checks over the store",
+    "refine dataset|lineage — graded colleague work items to sloth-ready training data",
 ]
 
 
