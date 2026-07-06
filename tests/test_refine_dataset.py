@@ -358,6 +358,39 @@ def test_missing_from_file_cli_exits_1(tmp_path, capsys) -> None:
     assert "hint:" in capsys.readouterr().err
 
 
+def test_non_utf8_export_raises_env_error(tmp_path) -> None:
+    """A non-UTF-8 ``--from`` file is a structured env error, not "unexpected".
+
+    ``UnicodeDecodeError`` is a ``ValueError``, not an ``OSError`` — before the
+    fix it slipped past ``parse_export_jsonl``'s ``except OSError`` and reached
+    the dispatcher's catch-all (exit 1, "unexpected"). It is now caught and
+    re-raised as ``EXIT_ENV_ERROR`` (exit 2) with a UTF-8 remediation.
+    """
+    from data_refinery.cli._errors import EXIT_ENV_ERROR, CliError
+
+    bad = tmp_path / "latin1.jsonl"
+    bad.write_bytes(b'{"task_id": "caf\xe9 not utf-8"}\n')  # lone 0xE9, invalid UTF-8
+    with pytest.raises(CliError) as exc_info:
+        dataset.parse_export_jsonl(bad)
+    assert exc_info.value.code == EXIT_ENV_ERROR
+    assert "UTF-8" in exc_info.value.message
+
+
+def test_non_utf8_lineage_raises_env_error(tmp_path) -> None:
+    """A corrupt (non-UTF-8) ``lineage.json`` is a structured env error too.
+
+    Mirrors :func:`test_non_utf8_export_raises_env_error` for the read-back path
+    (``read_lineage``), the second site that caught only ``OSError``.
+    """
+    from data_refinery.cli._errors import EXIT_ENV_ERROR, CliError
+
+    (tmp_path / "lineage.json").write_bytes(b'{"aggregate": "\xff\xfe"}\n')
+    with pytest.raises(CliError) as exc_info:
+        dataset.read_lineage(tmp_path)
+    assert exc_info.value.code == EXIT_ENV_ERROR
+    assert "UTF-8" in exc_info.value.message
+
+
 # --- main()-level wiring: verbs are actually registered -------------------
 
 

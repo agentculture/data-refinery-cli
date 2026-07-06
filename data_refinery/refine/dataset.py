@@ -114,6 +114,12 @@ def parse_export_jsonl(path: Path) -> tuple[list[tuple[int, dict[str, Any]]], li
     """
     try:
         text = path.read_text(encoding="utf-8")
+    except UnicodeDecodeError as exc:
+        raise CliError(
+            code=EXIT_ENV_ERROR,
+            message=f"{path} is not valid UTF-8: {exc}",
+            remediation="re-export the file as UTF-8 text",
+        ) from exc
     except OSError as exc:
         raise CliError(
             code=EXIT_ENV_ERROR,
@@ -292,7 +298,7 @@ def split_items(
     order = list(range(len(items)))
     # A deterministic, seeded reproducible shuffle for a dataset split, never a
     # security/cryptographic use of randomness.
-    random.Random(seed).shuffle(order)  # nosec B311
+    random.Random(seed).shuffle(order)  # nosec B311  # NOSONAR: non-crypto seeded split
     shuffled = [items[i] for i in order]
     train_fraction = a / (a + b)
     train_size = round(len(shuffled) * train_fraction)
@@ -484,6 +490,12 @@ def read_lineage(dataset_dir: Path) -> dict[str, Any]:
         )
     try:
         text = lineage_path.read_text(encoding="utf-8")
+    except UnicodeDecodeError as exc:
+        raise CliError(
+            code=EXIT_ENV_ERROR,
+            message=f"{lineage_path} is not valid UTF-8: {exc}",
+            remediation="the lineage.json is corrupt; re-run 'refine dataset' to regenerate it",
+        ) from exc
     except OSError as exc:
         raise CliError(
             code=EXIT_ENV_ERROR,

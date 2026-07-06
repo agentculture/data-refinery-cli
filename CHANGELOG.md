@@ -27,11 +27,16 @@ adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0.html).
   on a missing `--from`/`--dataset` path with a `hint:`).
 - New `explain`/`overview`/`learn` catalog entries for `refine dataset` and
   `refine lineage`.
-
-### Notes
-
 - Stdlib-only, no network, no LLM call — the pipeline is unit-testable stage
   by stage.
+
+### Fixed
+
+- `refine dataset`/`refine lineage` classify a non-UTF-8 input (`--from`) or
+  `lineage.json` as a structured environment error (exit `2`, a "not valid
+  UTF-8" `hint:`) instead of a generic unexpected error — `UnicodeDecodeError`
+  is now caught alongside `OSError` at both read sites (addresses Qodo review
+  on #15).
 
 ## [0.8.0] - 2026-06-24
 
