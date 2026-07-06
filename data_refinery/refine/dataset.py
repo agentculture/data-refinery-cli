@@ -66,6 +66,17 @@ def validate_export_line(obj: Any) -> dict[str, Any]:
     if not isinstance(obj, dict):
         return {"valid": False, "errors": ["line must be a JSON object"]}
     errors: list[str] = []
+    errors.extend(_required_field_errors(obj))
+    errors.extend(_at_errors(obj))
+    errors.extend(_rating_errors(obj))
+    errors.extend(_notes_errors(obj))
+    errors.extend(_stats_errors(obj.get("stats")))
+    return {"valid": not errors, "errors": errors}
+
+
+def _required_field_errors(obj: dict[str, Any]) -> list[str]:
+    """Shape-check the required ``task_id``/``request``/``summary``/``status`` string fields."""
+    errors: list[str] = []
     for key in ("task_id", "request", "summary", "status"):
         value = obj.get(key)
         if key == "task_id":
@@ -73,20 +84,33 @@ def validate_export_line(obj: Any) -> dict[str, Any]:
                 errors.append("task_id: must be a non-empty string")
         elif not isinstance(value, str):
             errors.append(f"{key}: must be a string")
+    return errors
+
+
+def _at_errors(obj: dict[str, Any]) -> list[str]:
+    """Shape-check the required ``at`` timestamp field."""
     if "at" not in obj or not isinstance(obj.get("at"), str) or not obj.get("at"):
-        errors.append("at: must be a non-empty string (ISO-8601 timestamp)")
+        return ["at: must be a non-empty string (ISO-8601 timestamp)"]
+    return []
+
+
+def _rating_errors(obj: dict[str, Any]) -> list[str]:
+    """Shape-check the required ``rating`` key (int 1-5, or ``null`` for ungraded)."""
     if "rating" not in obj:
-        errors.append("rating: required key (int 1-5, or null for ungraded)")
-    else:
-        rating = obj["rating"]
-        if rating is not None and (not isinstance(rating, int) or isinstance(rating, bool)):
-            errors.append("rating: must be an int (1-5) or null")
-        elif isinstance(rating, int) and not isinstance(rating, bool) and not 1 <= rating <= 5:
-            errors.append("rating: must be between 1 and 5")
+        return ["rating: required key (int 1-5, or null for ungraded)"]
+    rating = obj["rating"]
+    if rating is not None and (not isinstance(rating, int) or isinstance(rating, bool)):
+        return ["rating: must be an int (1-5) or null"]
+    if isinstance(rating, int) and not isinstance(rating, bool) and not 1 <= rating <= 5:
+        return ["rating: must be between 1 and 5"]
+    return []
+
+
+def _notes_errors(obj: dict[str, Any]) -> list[str]:
+    """Shape-check the optional ``notes`` field when present."""
     if obj.get("notes") is not None and not isinstance(obj.get("notes"), str):
-        errors.append("notes: must be a string when present")
-    errors.extend(_stats_errors(obj.get("stats")))
-    return {"valid": not errors, "errors": errors}
+        return ["notes: must be a string when present"]
+    return []
 
 
 def _stats_errors(stats: Any) -> list[str]:
@@ -317,7 +341,7 @@ def _grade_distribution(records: list[tuple[int, dict[str, Any]]]) -> dict[str, 
     against — not just the examples that made the cut — with a zero-filled
     bucket for every rating 1-5 so a consumer never has to guess a missing key.
     """
-    dist = {bucket: 0 for bucket in _RATING_BUCKETS}
+    dist = dict.fromkeys(_RATING_BUCKETS, 0)
     for _line_no, record in records:
         rating = record.get("rating")
         if isinstance(rating, int) and not isinstance(rating, bool) and 1 <= rating <= 5:

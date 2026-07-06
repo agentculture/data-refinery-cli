@@ -318,12 +318,16 @@ def test_different_seed_can_change_split_order(twenty_line_fixture, tmp_path) ->
 
 
 def test_parse_split_ratio_rejects_bad_format() -> None:
-    with pytest.raises(Exception):
+    from data_refinery.cli._errors import CliError
+
+    with pytest.raises(CliError):
         dataset.parse_split_ratio("90-10")
 
 
 def test_parse_split_ratio_rejects_both_zero() -> None:
-    with pytest.raises(Exception):
+    from data_refinery.cli._errors import CliError
+
+    with pytest.raises(CliError):
         dataset.parse_split_ratio("0/0")
 
 

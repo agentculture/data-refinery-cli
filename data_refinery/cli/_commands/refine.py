@@ -41,7 +41,7 @@ def cmd_refine_dataset(args: argparse.Namespace) -> int:
             code=EXIT_USER_ERROR,
             message=f"--from file not found: {from_path}",
             remediation=(
-                "pass --from pointing at a JSONL file produced by " "'colleague feedback export'"
+                "pass --from pointing at a JSONL file produced by 'colleague feedback export'"
             ),
         )
 
