@@ -14,6 +14,7 @@ adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0.html).
 ### Changed
 
 - `data_refinery.store.backends.files.build()` now honors `base_dir` and `write_gitignore` kwargs (it previously dropped all kwargs), so the importable `store.put`/`get`/`list` surface can target a caller-owned `base_dir`.
+- `.gitignore` materialization is now race-safe: `_ensure_gitignore()` creates the file with an atomic `O_CREAT | O_EXCL` open instead of an `exists()` check plus a shared `.gitignore.tmp` temp-write. This removes the TOCTOU clobber window and the cross-scope temp collision that could surface a spurious `CliError` under concurrent first-writes; the create-when-absent guarantee is now enforced by the OS. The result is memoised so a long-lived backend stats the path at most once.
 
 ## [0.8.0] - 2026-06-24
 

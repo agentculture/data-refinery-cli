@@ -10,6 +10,7 @@ from __future__ import annotations
 
 import shutil
 import subprocess
+import threading
 
 import pytest
 
@@ -159,3 +160,38 @@ def test_orphan_gitignore_tmp_is_reaped_by_migrate(tmp_path) -> None:
     assert not stray.exists()
     # The real .gitignore is untouched (create-when-absent on a re-materialise).
     assert (tmp_path / ".gitignore").read_text() == _GITIGNORE_CONTENT
+
+
+def test_concurrent_first_writes_never_collide(tmp_path) -> None:
+    """Concurrent first-writes share no temp and never clobber: O_EXCL create-only.
+
+    Eight independent backends on one base_dir upsert distinct scopes at once,
+    all racing to materialise the single shared ``.gitignore``. Exactly one wins
+    the ``O_EXCL`` create; the rest see ``FileExistsError`` and return cleanly.
+    The pre-fix code used a fixed ``.gitignore.tmp`` plus an ``exists()`` check,
+    so racers could collide on that temp (a spurious ``CliError``) — this guards
+    against a regression to that shape.
+    """
+    base = str(tmp_path)
+    errors: list[Exception] = []
+    barrier = threading.Barrier(8)
+
+    def worker(i: int) -> None:
+        try:
+            barrier.wait()  # line all writers up on the create window
+            FilesBackend(base_dir=base, write_gitignore=True).upsert(
+                Envelope(id=f"id-{i}", content="x", scope=Scope(f"s{i}", "public"))
+            )
+        except Exception as exc:  # noqa: BLE001 - record, assert on the main thread
+            errors.append(exc)
+
+    threads = [threading.Thread(target=worker, args=(i,)) for i in range(8)]
+    for t in threads:
+        t.start()
+    for t in threads:
+        t.join()
+
+    assert not errors, f"concurrent upserts raised: {errors}"
+    assert (tmp_path / ".gitignore").read_text() == _GITIGNORE_CONTENT
+    # No stray temp debris from a lost race (the old fixed-temp failure mode).
+    assert not list(tmp_path.glob(".gitignore*tmp"))

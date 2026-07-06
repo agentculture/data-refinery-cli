@@ -42,24 +42,42 @@ class FilesBackend:
         self._base = Path(base_dir)
         self._base.mkdir(parents=True, exist_ok=True)
         self._write_gitignore = write_gitignore
+        self._gitignore_ensured = False  # memoise the create so we stat at most once
 
     # -- Backend protocol -----------------------------------------------
 
     def _ensure_gitignore(self) -> None:
         """Create ``.gitignore`` in *base_dir* when ``write_gitignore`` is set.
 
-        Create-when-absent only (never overwrites user edits). Reuses the shared
-        :meth:`_atomic_write` (temp sibling + ``os.replace``), so a write fault
-        surfaces as a structured ``CliError`` — never a traceback — and a crash
-        leaves either no file or the complete whitelist (the orphan temp is
-        reaped by :meth:`_reap_orphan_tmp`).
+        Create-when-absent only, done **atomically** via ``O_CREAT | O_EXCL``:
+        the open *is* the create-if-absent test, so there is no check-then-write
+        (TOCTOU) window and no shared ``.gitignore.tmp`` for concurrent writers
+        to collide on. An existing ``.gitignore`` — a user's, ours, or a racing
+        peer's — is never overwritten: ``O_EXCL`` raises ``FileExistsError`` and
+        we return. A write fault surfaces as a structured ``CliError`` (code 2),
+        never a traceback. The body is deterministic and tiny; a crash mid-write
+        can at worst leave a *partial* whitelist, which is still **fail-closed**
+        (the leading ``*`` over-ignores — it never under-ignores), so dropping
+        the rename-atomicity of the old temp+``os.replace`` path is safe here.
+        The result is memoised so a long-lived backend stats the path at most
+        once.
         """
-        if not self._write_gitignore:
+        if not self._write_gitignore or self._gitignore_ensured:
             return
         gi = self._base / _GITIGNORE_NAME
-        if gi.exists():
-            return
-        self._atomic_write(gi, _GITIGNORE_BODY)
+        try:
+            fd = os.open(gi, os.O_CREAT | os.O_EXCL | os.O_WRONLY, 0o644)
+            with os.fdopen(fd, "w", encoding="utf-8") as fh:
+                fh.write(_GITIGNORE_BODY)
+        except FileExistsError:
+            pass  # present already (ours, a peer's, or a user's) — never clobber
+        except OSError as exc:
+            raise CliError(
+                code=EXIT_ENV_ERROR,
+                message=f"could not write {_GITIGNORE_NAME}: {exc}",
+                remediation=f"check free space and permissions on {self._base}",
+            ) from exc
+        self._gitignore_ensured = True
 
     def upsert(self, envelope: Envelope) -> None:
         """Insert or replace *envelope* idempotently (by id; dedup by hash on insert)."""
@@ -242,9 +260,10 @@ class FilesBackend:
 
         ``os.replace`` consumes the temp on success, so a surviving temp is the
         residue of a crash *before* the swap — the real file is intact. Reaping
-        keeps the store dir tidy and the ``*.jsonl`` glob unambiguous. The
-        ``.gitignore`` temp shares the same atomic-write path, so it is reaped
-        here too (it falls outside the ``*.jsonl.tmp`` glob).
+        keeps the store dir tidy and the ``*.jsonl`` glob unambiguous. A
+        ``.gitignore.tmp`` is only ever legacy debris (the current
+        :meth:`_ensure_gitignore` uses ``O_EXCL`` and writes no temp), but it
+        falls outside the ``*.jsonl.tmp`` glob, so it is reaped here defensively.
         """
         temps = list(root.glob(_JSONL_GLOB + _TMP_SUFFIX))
         gi_tmp = root / (_GITIGNORE_NAME + _TMP_SUFFIX)
