@@ -5,6 +5,39 @@ All notable changes to this project will be documented in this file.
 Format follows [Keep a Changelog](https://keepachangelog.com/). This project
 adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0.html).
 
+## [0.10.0] - 2026-07-06
+
+### Added
+
+- `data-refinery refine dataset` — turns a `colleague feedback export` JSONL
+  stream (one graded work item per line) into a sloth-ready **chat-schema**
+  train/eval split plus a provenance `lineage.json`. A pure-function pipeline
+  (`data_refinery/refine/dataset.py`): shape-validate each export line (a
+  malformed line is skipped, never silently dropped — one diagnostic per bad
+  line), filter to `status == "ok"` and a graded rating at/above
+  `--min-rating`, map to the sloth chat schema, dedup same-content examples
+  (reusing the existing `find_duplicate_groups` same-hash-same-scope
+  primitive), and split train/eval via a deterministic seeded shuffle so the
+  two sets are **disjoint by construction**. Every example carries its
+  per-example provenance (source task id, rating, exported-at timestamp).
+- `data-refinery refine lineage` — reads back a `lineage.json` written by
+  `refine dataset` for inspection.
+- `docs/contract.md` Wave 4 — the `refine` consumer contract (agent-first:
+  `--json` on every verb, results to stdout, diagnostics to stderr, exit `1`
+  on a missing `--from`/`--dataset` path with a `hint:`).
+- New `explain`/`overview`/`learn` catalog entries for `refine dataset` and
+  `refine lineage`.
+- Stdlib-only, no network, no LLM call — the pipeline is unit-testable stage
+  by stage.
+
+### Fixed
+
+- `refine dataset`/`refine lineage` classify a non-UTF-8 input (`--from`) or
+  `lineage.json` as a structured environment error (exit `2`, a "not valid
+  UTF-8" `hint:`) instead of a generic unexpected error — `UnicodeDecodeError`
+  is now caught alongside `OSError` at both read sites (addresses Qodo review
+  on #15).
+
 ## [0.9.0] - 2026-06-24
 
 ### Added
