@@ -30,6 +30,18 @@ _NEEDS_HASH = {
     "metadata": {},
 }
 
+# A fully canonical line from BEFORE the `type` field existed (contract < 5): the
+# old to_dict key set (id/hash/content/scope/metadata) with a correct sha256 hash.
+# `_to_envelope` must recognise it as canonical (transform never re-applied) and
+# the rewrite must only stamp the default type.
+_PRE_TYPE = {
+    "id": "a",
+    "hash": store.content_hash("hello"),
+    "content": "hello",
+    "scope": {"name": "default", "visibility": "public"},
+    "metadata": {},
+}
+
 
 def _write_lines(path: Path, objs: list[dict]) -> None:
     path.write_text("".join(json.dumps(o) + "\n" for o in objs), encoding="utf-8")
@@ -158,6 +170,38 @@ def test_transform_returning_none_drops_the_record(tmp_path: Path) -> None:
 
     FilesBackend(base_dir=str(base)).migrate(transform)
     assert [r["id"] for r in _read_lines(base / "legacy.jsonl")] == ["keep"]
+
+
+def test_pre_type_line_is_not_re_transformed_and_stamps_type(tmp_path: Path) -> None:
+    # A pre-type canonical line migrated with a transform that would raise if
+    # called: it is recognised as canonical (transform NOT applied) and the
+    # rewrite only stamps the default type.
+    base = _seed(tmp_path, [_PRE_TYPE])
+
+    def transform(_raw: dict) -> Envelope:
+        raise AssertionError("transform must not run on a canonical pre-type line")
+
+    first = FilesBackend(base_dir=str(base)).migrate(transform)
+    assert first["migrated"] == 1
+    assert _read_lines(base / "default__public.jsonl")[0]["type"] == "document"
+
+    # 2nd run: the line is now fully canonical (carries "type") -> byte-idempotent.
+    second = FilesBackend(base_dir=str(base)).migrate(transform)
+    assert second["migrated"] == 0 and second["skipped"] == 1
+
+
+def test_self_canonicalize_stamps_type_then_is_idempotent(tmp_path: Path) -> None:
+    # transform=None over a pre-type line rewrites once (stamping type), no-op after.
+    base = _seed(tmp_path, [_PRE_TYPE])
+    backend = FilesBackend(base_dir=str(base))
+    first = backend.migrate()
+    assert first["migrated"] == 1
+    assert _read_lines(base / "default__public.jsonl")[0]["type"] == "document"
+    canonical = (base / "default__public.jsonl").read_bytes()
+
+    second = backend.migrate()
+    assert second["migrated"] == 0 and second["skipped"] == 1
+    assert (base / "default__public.jsonl").read_bytes() == canonical  # byte-identical
 
 
 def test_consumer_supplies_only_a_transform_via_library(tmp_path: Path) -> None:

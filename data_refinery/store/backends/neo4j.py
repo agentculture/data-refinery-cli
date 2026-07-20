@@ -6,9 +6,17 @@ level), so importing this module never pulls the driver and the default
 driver is absent the verb exits code ``2`` with an install ``hint:`` — never a
 traceback.
 
-Storage-neutral: one ``:Document`` node per envelope (not ``:Memory``), with
-``metadata`` stored as a JSON string property and the scope split into
-``scope_name`` / ``scope_visibility``. The default URI + no-auth match the
+Storage-neutral: one ``:Document`` node per envelope, with ``metadata`` stored
+as a JSON string property and the scope split into ``scope_name`` /
+``scope_visibility``. The envelope's ``type`` is stored as the ``type`` property
+(ground truth) **and** projected as an additive node label (issue #18): every
+node keeps ``:Document`` unconditionally — so store-wide sweeps (``list`` /
+``all`` / ``dedup`` / ``integrity``) stay global and existing nodes need no
+migration — and a non-default type adds its derived label alongside
+(``type="memory"`` → ``:Document:Memory``), making the graph browsable and
+label-indexable per kind. Labels cannot be parameterised in Cypher, so the
+derived label is interpolated **only after** :func:`_type_label` re-validates it
+against the envelope type whitelist. The default URI + no-auth match the
 data-refinery stack (``bolt://localhost:7687``).
 """
 
@@ -16,20 +24,53 @@ from __future__ import annotations
 
 import json
 import os
+import re
 from typing import Any
 
-from data_refinery.cli._errors import EXIT_ENV_ERROR, CliError
+from data_refinery.cli._errors import EXIT_ENV_ERROR, EXIT_USER_ERROR, CliError
 from data_refinery.store.backend import Backend
-from data_refinery.store.envelope import Envelope, Scope, can_serve
+from data_refinery.store.envelope import DEFAULT_TYPE, TYPE_PATTERN, Envelope, Scope, can_serve
 
 _DEFAULT_URI = "bolt://localhost:7687"
 
-_UPSERT = (
-    "MERGE (d:Document {id: $id}) "
-    "SET d.content = $content, d.hash = $hash, d.metadata = $metadata, "
+_BASE_LABEL = "Document"
+_TYPE_RE = re.compile(TYPE_PATTERN)
+
+_UPSERT_TAIL = (
+    "SET d.content = $content, d.hash = $hash, d.type = $type, d.metadata = $metadata, "
     "d.scope_name = $scope_name, d.scope_visibility = $scope_visibility "
     "RETURN d.id"
 )
+_UPSERT = "MERGE (d:Document {id: $id}) " + _UPSERT_TAIL
+
+
+def _type_label(type_: str) -> str:
+    """Derive the node label for an envelope *type* (``memory`` → ``Memory``).
+
+    Envelope construction already constrains ``type`` to the whitelist, but the
+    Envelope dataclass is mutable and this label is *interpolated* into Cypher —
+    so the backend re-validates immediately before rendering (defense in depth;
+    the injection sink stays behind its own gate). Rejection is the structured
+    code-1 error, never a traceback.
+    """
+    if not _TYPE_RE.match(type_):
+        raise CliError(
+            code=EXIT_USER_ERROR,
+            message=f"envelope type must match {TYPE_PATTERN}, got {type_!r}",
+            remediation="use a short letters/digits/underscore type like 'document' or 'memory'",
+        )
+    return type_[:1].upper() + type_[1:]
+
+
+def _upsert_query(label: str) -> str:
+    """The upsert with an additive consumer label.
+
+    The *label* placed in the query text MUST come from :func:`_type_label` —
+    that call is the whitelist gate in front of this interpolation.
+    """
+    return f"MERGE (d:Document {{id: $id}}) SET d:{label} " + _UPSERT_TAIL
+
+
 _MATCH_ONE = "MATCH (d:Document {id: $id}) RETURN d"
 _MATCH_ALL = "MATCH (d:Document) RETURN d"
 _DELETE = "MATCH (d:Document {id: $id}) DETACH DELETE d RETURN count(d) AS deleted"
@@ -70,7 +111,14 @@ class Neo4jBackend:
         the same content hash in the same scope before creating this one, so
         re-putting identical content under a new id never accumulates
         duplicates. Replacing an existing id is not an insert and skips dedup.
+        Dedup keys on ``{hash, scope}`` only — ``type`` never partitions it.
+
+        The envelope's type is written as the ``type`` property, and a
+        non-default type additionally as a derived node label alongside the
+        unconditional ``:Document`` (``memory`` → ``:Document:Memory``). The
+        label is validated (:func:`_type_label`) before it is interpolated.
         """
+        label = _type_label(envelope.type)  # validate BEFORE building any query
         if not self._run(_MATCH_ONE, {"id": envelope.id}):
             self._run(
                 _DEDUP_BY_HASH,
@@ -80,12 +128,14 @@ class Neo4jBackend:
                     "scope_visibility": envelope.scope.visibility,
                 },
             )
+        query = _UPSERT if label == _BASE_LABEL else _upsert_query(label)
         self._run(
-            _UPSERT,
+            query,
             {
                 "id": envelope.id,
                 "content": envelope.content,
                 "hash": envelope.hash,
+                "type": envelope.type,
                 "metadata": json.dumps(envelope.metadata),
                 "scope_name": envelope.scope.name,
                 "scope_visibility": envelope.scope.visibility,
@@ -191,6 +241,9 @@ class Neo4jBackend:
             scope=scope,
             metadata=metadata,
             hash=node.get("hash", ""),
+            # Pre-type nodes have no `type` property → the default. A tampered
+            # property is rejected by Envelope's construction-time whitelist.
+            type=node.get("type", DEFAULT_TYPE),
         )
 
 

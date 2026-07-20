@@ -6,11 +6,16 @@ covered **without** ``pymongo``/``neo4j`` installed and without a live database 
 the lazy driver import is never reached when a client/driver is injected.
 
 The neo4j fake classifies queries against the adapter's own query *constants*
-(imported here), so it stays in lock-step with the production Cypher.
+(imported here), so it stays in lock-step with the production Cypher. The dynamic
+labeled upsert (``SET d:<Label>``) has no constant to match on, so it is
+recognised by pattern and its remainder is asserted **equal** to
+``_neo4j_mod._UPSERT_TAIL`` — the fake breaks loudly if the production Cypher tail
+ever drifts.
 """
 
 from __future__ import annotations
 
+import re
 from types import SimpleNamespace
 
 import pytest
@@ -88,6 +93,12 @@ class FakeMongoClient:
 
 # --- fake neo4j (query-constant aware) --------------------------------
 
+# The dynamic labeled upsert: MERGE ... SET d:<Label> <tail>. We capture the
+# interpolated label and (below) assert the remainder equals the production tail.
+_LABELED_UPSERT_RE = re.compile(
+    r"^MERGE \(d:Document \{id: \$id\}\) SET d:([A-Za-z][A-Za-z0-9_]{0,63}) "
+)
+
 
 class _FakeNeo4jSession:
     def __init__(self, store: dict[str, dict]) -> None:
@@ -99,16 +110,31 @@ class _FakeNeo4jSession:
     def __exit__(self, *_exc) -> bool:  # noqa: ANN002
         return False
 
+    def _store_node(self, params: dict, labels: list[str]) -> None:
+        # `_labels` is underscore-prefixed bookkeeping: `_node_to_envelope` reads
+        # only its explicit node keys (id/content/hash/type/metadata/scope_*), so
+        # this extra key never perturbs readback.
+        self._store[params["id"]] = {
+            "id": params["id"],
+            "content": params["content"],
+            "hash": params["hash"],
+            "type": params["type"],
+            "metadata": params["metadata"],
+            "scope_name": params["scope_name"],
+            "scope_visibility": params["scope_visibility"],
+            "_labels": labels,
+        }
+
     def run(self, query: str, params: dict):  # noqa: ANN001
         if query == _neo4j_mod._UPSERT:
-            self._store[params["id"]] = {
-                "id": params["id"],
-                "content": params["content"],
-                "hash": params["hash"],
-                "metadata": params["metadata"],
-                "scope_name": params["scope_name"],
-                "scope_visibility": params["scope_visibility"],
-            }
+            self._store_node(params, ["Document"])
+            return [{"d.id": params["id"]}]
+        labeled = _LABELED_UPSERT_RE.match(query)
+        if labeled is not None:
+            # Lock-step: the tail after the interpolated label must be exactly the
+            # production tail — assert it so drift in the Cypher breaks here.
+            assert query[labeled.end() :] == _neo4j_mod._UPSERT_TAIL
+            self._store_node(params, ["Document", labeled.group(1)])
             return [{"d.id": params["id"]}]
         if query == _neo4j_mod._MATCH_ONE:
             node = self._store.get(params["id"])

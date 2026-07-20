@@ -42,6 +42,13 @@ verb self-canonicalises data-refinery's own format (no callable crosses argv).
 The rest of **Wave 3** (freezing the full pinnable verb-JSON contract + eidetic
 consuming the surface over the subprocess boundary) is still open; the build
 order lives in **issue #1** / **issue #3** / **issue #8** (see "Domain roadmap").
+*Typed envelopes* (issue #18): the Envelope now carries a first-class `type`
+(default `document`, whitelist `^[A-Za-z][A-Za-z0-9_]{0,63}$`) — a describe axis
+orthogonal to `scope`'s isolate axis (dedup key `{hash,scope}` and privacy
+unchanged); the neo4j backend stores it as a property and additively projects a
+derived node label (`type="memory"` → `:Document:Memory`, reads stay
+`:Document`-global) with deliberately no per-process `DR_NEO4J_LABEL` env var —
+the label follows the data. Contract version 5.
 
 ## Names: there are three, and they differ on purpose
 
@@ -256,7 +263,7 @@ repo's call (it owns the surface) but must be documented so eidetic can pin.
 
 Waves 1 and 2 of the split are built. *Wave 1* = the stack (compose + `stack`
 verb + GHCR publish + contract docs). *Wave 2* (issue #3) = the store +
-data-quality surface: the generic opaque envelope `{id,hash,content,scope,
+data-quality surface: the generic opaque envelope `{id,type,hash,content,scope,
 metadata}` (`data_refinery/store/envelope.py`), the `Backend` Protocol +
 files/mongo/neo4j adapters (`data_refinery/store/backends/`, the driver-backed
 two behind the optional `[store]` extra, lazy-imported, `dependencies = []` stays

@@ -20,7 +20,7 @@ from data_refinery.cli._errors import EXIT_USER_ERROR, CliError
 from data_refinery.cli._output import emit_result
 from data_refinery.store import get_backend
 from data_refinery.store import migrate as store_migrate
-from data_refinery.store.envelope import DEFAULT_SCOPE, Envelope, Scope
+from data_refinery.store.envelope import DEFAULT_SCOPE, DEFAULT_TYPE, Envelope, Scope
 
 _BACKENDS = ("files", "mongo", "neo4j")
 
@@ -73,7 +73,12 @@ def _envelope_from_args(args: argparse.Namespace) -> Envelope:
             message="no envelope provided",
             remediation="pipe a JSON envelope on stdin, or pass --id (and --content)",
         )
-    return Envelope(id=args.id, content=args.content or "", scope=_scope_from_args(args))
+    return Envelope(
+        id=args.id,
+        content=args.content or "",
+        scope=_scope_from_args(args),
+        type=getattr(args, "type", None) or DEFAULT_TYPE,
+    )
 
 
 def cmd_store_put(args: argparse.Namespace) -> int:
@@ -86,7 +91,8 @@ def cmd_store_put(args: argparse.Namespace) -> int:
     else:
         scope = envelope.scope
         emit_result(
-            f"stored {envelope.id} ({scope.name}/{scope.visibility}) hash={envelope.hash[:12]}",
+            f"stored {envelope.id} ({scope.name}/{scope.visibility}) "
+            f"type={envelope.type} hash={envelope.hash[:12]}",
             json_mode=False,
         )
     return 0
@@ -114,13 +120,16 @@ def cmd_store_list(args: argparse.Namespace) -> int:
     json_mode = bool(getattr(args, "json", False))
     backend = get_backend(args.backend)
     envelopes = backend.list(_scope_from_args(args))
+    if getattr(args, "type", None):
+        envelopes = [e for e in envelopes if e.type == args.type]
     if json_mode:
         emit_result([e.to_dict() for e in envelopes], json_mode=True)
     elif not envelopes:
         emit_result("(empty)", json_mode=False)
     else:
         lines = [
-            f"- {e.id} ({e.scope.name}/{e.scope.visibility}) hash={e.hash[:12]}" for e in envelopes
+            f"- {e.id} ({e.scope.name}/{e.scope.visibility}) type={e.type} hash={e.hash[:12]}"
+            for e in envelopes
         ]
         emit_result("\n".join(lines), json_mode=False)
     return 0
@@ -168,7 +177,9 @@ def _store_overview(args: argparse.Namespace) -> int:
         {
             "title": "Envelope",
             "items": [
-                "storage-neutral: {id, hash, content, scope{name,visibility}, metadata}",
+                "storage-neutral: {id, type, hash, content, scope{name,visibility}, metadata}",
+                "type — what kind of record this is (default 'document'); "
+                "neo4j projects it as an additive node label",
                 "no memory semantics — lifecycle/signal/etc. ride inside metadata",
                 "hash is sha256(content), filled automatically when absent",
             ],
@@ -225,6 +236,7 @@ def register(sub: argparse._SubParsersAction) -> None:
     put = verb.add_parser("put", help="Upsert an envelope (JSON on stdin or --id/--content).")
     put.add_argument("--id", help="Envelope id (when not piping JSON).")
     put.add_argument("--content", help="Envelope content (when not piping JSON).")
+    put.add_argument("--type", help="Envelope type (default: document; e.g. memory).")
     _add_scope_flags(put)
     _add_backend_flag(put)
     _add_json_flag(put)
@@ -238,6 +250,7 @@ def register(sub: argparse._SubParsersAction) -> None:
     get_p.set_defaults(func=cmd_store_get)
 
     list_p = verb.add_parser("list", help="List envelopes visible to a scope.")
+    list_p.add_argument("--type", help="Only list envelopes of this type.")
     _add_scope_flags(list_p)
     _add_backend_flag(list_p)
     _add_json_flag(list_p)

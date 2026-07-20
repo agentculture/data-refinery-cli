@@ -6,8 +6,8 @@ shape, exit-code meaning, or the image tag scheme requires a **version bump** in
 [`pyproject.toml`](../pyproject.toml) (the `version-check` CI job enforces a bump
 on every PR).
 
-- **Contract version:** `4` (Wave 4 — adds the `refine` surface: graded
-  colleague work items to sloth-ready training data, with provenance).
+- **Contract version:** `5` (adds the typed-envelope `type` axis + derived
+  neo4j node label; issue #18).
 - **Package version pinned by a consumer:** see `pyproject.toml` `version`.
 
 ## Wave 1 — the storage stack (stable)
@@ -66,19 +66,25 @@ import).
 ### Generic storage envelope
 
 ```json
-{"id": "...", "hash": "...", "content": "...",
+{"id": "...", "type": "document", "hash": "...", "content": "...",
  "scope": {"name": "...", "visibility": "public|private"},
  "metadata": {}}
 ```
 
-`hash` is `sha256(content)`, filled when omitted. `scope.visibility` is
-constrained to exactly `public` or `private`: an envelope carrying any other
-value is **rejected at ingestion** (`store put` / the importable API exit code
-`1` with a `hint:`). The privacy check itself **fails closed** — only an
-explicitly `public` record is served across scopes; a `private` record (or any
-unrecognised visibility) is served only to a query in the *same* scope. There
-are **no** memory fields: a consumer's `lifecycle` / `signal` / `recall_count` /
-`created` ride inside `metadata` and are never read by data-refinery.
+`hash` is `sha256(content)`, filled when omitted. `type` describes *what the
+record is* (default `"document"`); it is validated at every construction against
+`^[A-Za-z][A-Za-z0-9_]{0,63}$`, a falsy value coerces to `"document"`, and an
+invalid value is **rejected** (exit `1` with a `hint:`, never a traceback). A
+document stored before this contract (no `"type"`) reads back as `"document"`.
+`scope.visibility` is constrained to exactly `public` or `private`: an envelope
+carrying any other value is **rejected at ingestion** (`store put` / the
+importable API exit code `1` with a `hint:`). The privacy check itself **fails
+closed** — only an explicitly `public` record is served across scopes; a
+`private` record (or any unrecognised visibility) is served only to a query in
+the *same* scope. `type` and `scope` are orthogonal: scope isolates (who may
+read), type describes (what the record is) — see Contract 5. There are **no**
+memory fields: a consumer's `lifecycle` / `signal` / `recall_count` / `created`
+ride inside `metadata` and are never read by data-refinery.
 
 ### `data-refinery store` verbs
 
@@ -86,10 +92,12 @@ are **no** memory fields: a consumer's `lifecycle` / `signal` / `recall_count` /
   upserts (idempotent by `id`; on insert, dedups by `hash` **within the same
   scope** — identical content under a new id collapses to one survivor;
   identical across backends), echoes the stored envelope. `--backend
-  files|mongo|neo4j` (default `files`).
+  files|mongo|neo4j` (default `files`). `--type` sets the envelope type
+  (default `document`); a stdin-piped envelope carrying its own `"type"` wins.
 - `store get <id> --json` → the envelope plus `"found": true`, or
   `{"id": "...", "found": false}`. Scope-filtered (`--scope`/`--visibility`).
 - `store list --json` → a JSON array of envelopes visible to the scope.
+  `--type <t>` filters to envelopes of that type.
 - `store migrate --json` → `{"backend", "files", "migrated", "migrated_files":
   [...], "skipped", "dry_run"}`. Re-canonicalises data-refinery's **own**
   Envelope-JSONL (self-heal / format-version pass); `--dry-run` reports without
@@ -338,6 +346,93 @@ every other verb); a corrupt `lineage.json` exits `2` (environment fault).
 - `--min-rating` and `--split` accept any integer inputs `refine dataset` can
   reason about (e.g. a `--split` where one side is `0`); there is no floor
   enforcing both `train`/`eval` be non-empty.
+
+## Contract 5 — typed envelopes & the neo4j node label
+
+The envelope gains a first-class **`type`** (issue #18): a string describing
+*what the record is* (`"memory"`, `"note"`, `"fact"`, …), default `"document"`.
+`to_dict()` and every JSON output now include `"type"` (positioned after `"id"`).
+
+### Two orthogonal axes: scope isolates, type describes
+
+`type` and `scope` are **orthogonal** and never interact:
+
+- **`scope` isolates** — who may read a record. The public/private no-leak
+  (`can_serve`) is unchanged; `type` has **no** effect on privacy.
+- **`type` describes** — what the record is. It never partitions dedup (the
+  dedup key stays `{hash, scope}`), so two records with the same content and
+  scope but different types still collapse to one survivor.
+
+### The `type` whitelist (validation gate)
+
+`type` is validated at **every** construction against
+`^[A-Za-z][A-Za-z0-9_]{0,63}$` (a leading letter, then up to 63 more
+letters/digits/underscores). A falsy value (`""`, `null`, absent) coerces to
+`"document"`; any non-matching value is **rejected** with the structured exit-`1`
+error + `hint:` — never a traceback. A document stored before this contract (no
+`"type"`) reads back as `"document"`. The `validate` quality verb applies the
+same check to an optional `"type"`, reporting `type: must match
+^[A-Za-z][A-Za-z0-9_]{0,63}$` for a bad value.
+
+### neo4j: property is ground truth, label is derived
+
+The **neo4j** backend stores `type` as a node property (the ground truth) and
+additionally projects a **derived node label** — the type with its first letter
+uppercased — *alongside* the unconditional `:Document` base label. So
+`type="memory"` yields `:Document:Memory`; the default `type="document"` adds no
+extra label. This is purely **additive**:
+
+- **Reads/sweeps stay `:Document`-global.** `get` / `list` / `all` / `dedup` /
+  `integrity` all match on the `:Document` base label, so they see every record
+  regardless of type. **Existing nodes need zero migration** — the derived label
+  is a bonus dimension, never a filter the base operations depend on.
+- **The derived label is an injection gate.** Labels cannot be parameterised in
+  Cypher, so the label string is interpolated only after **re-validating** it
+  against the same `^[A-Za-z][A-Za-z0-9_]{0,63}$` whitelist (defense in depth —
+  this is the injection guard issue #18 asked for).
+- **No per-process label env var.** There is deliberately **no**
+  `DR_NEO4J_LABEL` (or any per-connection typing knob): the label **follows the
+  data**, not the process. Every record carries its own type, so one connection
+  writes mixed-type nodes correctly with no ambient configuration.
+
+The `files` and `mongo` backends carry `"type"` in the stored JSON/document
+verbatim; an absent `"type"` reads back as `"document"`.
+
+### Migration stamps the default type
+
+`store migrate` (the self-canonicalise pass over data-refinery's own
+Envelope-JSONL) stamps `"type": "document"` onto any pre-type line — a one-time
+rewrite that is **byte-idempotent** afterwards (a second run rewrites nothing). A
+consumer-supplied transform is **never** re-applied to a line that is already
+canonical: the already-canonical check compares such a line on its own keys, so
+a pre-type canonical line is stamped without re-running the transform.
+
+### CLI + importable surface
+
+- `store put --type <t>` sets the envelope type (default `document`); a
+  stdin-piped JSON envelope carrying its own `"type"` **wins** over the flag.
+- `store list --type <t>` filters to envelopes of that type.
+- Importable mirror: `data_refinery.store.list(..., type=...)` takes the same
+  filter; `put`/`get` signatures are **unchanged** — the envelope carries the
+  type.
+
+### Invariants the consumer can rely on
+
+- **Type never leaks across the privacy boundary** — `type` describes, `scope`
+  isolates; the no-leak guarantee is exactly as before.
+- **Dedup is type-blind** — the dedup key stays `{hash, scope}`; type never
+  splits or merges a dedup group.
+- **Backward-compatible reads** — a record written before Contract 5 (no
+  `"type"`) reads back as `"document"` on every backend; existing neo4j nodes
+  need no migration and stay reachable via the `:Document` base label.
+- **Injection-safe labels** — a derived neo4j label is interpolated only after
+  re-passing the whitelist; an invalid type is rejected at construction and never
+  reaches Cypher.
+
+### Semver
+
+New optional field (`type`) + new flags (`--type` on `store put`/`store list`) →
+a **minor** package bump; the contract version bumps `4` → `5`.
 
 ## Versioning policy
 

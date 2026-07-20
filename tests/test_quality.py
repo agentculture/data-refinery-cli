@@ -35,6 +35,24 @@ def test_validate_many_aggregates() -> None:
     assert result["valid"] is False
 
 
+def test_validate_payload_type_valid() -> None:
+    assert checks.validate_payload({"id": "a", "content": "x", "type": "memory"})["valid"] is True
+
+
+def test_validate_payload_type_invalid() -> None:
+    # A bad-shaped string and a non-string both fail with the exact contract error.
+    expected = "type: must match ^[A-Za-z][A-Za-z0-9_]{0,63}$"
+    for bad_type in ("bad-dash", 5):
+        result = checks.validate_payload({"id": "a", "content": "x", "type": bad_type})
+        assert result["valid"] is False
+        assert expected in result["errors"]
+
+
+def test_validate_payload_type_absent_stays_valid() -> None:
+    # Back-compat: pre-type envelopes carry no "type" key and remain valid.
+    assert checks.validate_payload({"id": "a", "content": "x"})["valid"] is True
+
+
 # --- dedup (idempotent maintenance verb) -------------------------------
 
 

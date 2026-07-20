@@ -8,13 +8,15 @@ a ranking signal (the freshness *signal* stays in eidetic).
 
 from __future__ import annotations
 
+import re
 from datetime import datetime, timezone
 from typing import Any
 
 from data_refinery.store.backend import Backend
-from data_refinery.store.envelope import Envelope, content_hash
+from data_refinery.store.envelope import TYPE_PATTERN, Envelope, content_hash
 
 _VISIBILITIES = ("public", "private")
+_TYPE_RE = re.compile(TYPE_PATTERN)
 
 
 # -- validate (envelope shape) ------------------------------------------
@@ -46,6 +48,9 @@ def validate_payload(obj: Any) -> dict[str, Any]:
     _id = obj.get("id")
     if not isinstance(_id, str) or not _id:
         errors.append("id: must be a non-empty string")
+    _type = obj.get("type")
+    if _type is not None and not (isinstance(_type, str) and _TYPE_RE.match(_type)):
+        errors.append(f"type: must match {TYPE_PATTERN}")
     if not isinstance(obj.get("content", ""), str):
         errors.append("content: must be a string")
     errors.extend(_scope_errors(obj.get("scope")))

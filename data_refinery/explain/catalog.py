@@ -164,18 +164,22 @@ _STORE = """\
 
 Noun group that puts/gets/lists **storage-neutral envelopes** — the CLI mirror of
 the importable `data_refinery.store` library (one shared implementation). An
-envelope is `{id, hash, content, scope{name,visibility}, metadata}` with **no
-memory semantics**: fields like `lifecycle`/`signal`/`created` ride inside
+envelope is `{id, type, hash, content, scope{name,visibility}, metadata}` with
+**no memory semantics**: fields like `lifecycle`/`signal`/`created` ride inside
 `metadata` and are never interpreted. The `hash` is `sha256(content)`, filled
-automatically when omitted.
+automatically when omitted. `type` describes *what the record is* (default
+`document`, whitelist `^[A-Za-z][A-Za-z0-9_]{0,63}$`); it is orthogonal to
+`scope` (scope isolates, type describes) and never affects dedup or privacy.
 
 ## Verbs
 
 - `data-refinery store put` — upsert an envelope (JSON object on stdin, or
-  `--id`/`--content`). Idempotent by id; dedups by hash on insert.
+  `--id`/`--content`). Idempotent by id; dedups by hash on insert. `--type <t>`
+  sets the type (default `document`); a stdin envelope's own `type` wins.
 - `data-refinery store get <id>` — fetch an envelope visible to a scope. Returns
   `{...,"found":true}` or `{"id":…,"found":false}`.
-- `data-refinery store list` — list envelopes visible to a scope.
+- `data-refinery store list` — list envelopes visible to a scope. `--type <t>`
+  filters to that type.
 - `data-refinery store migrate` — re-canonicalise the store's **own**
   Envelope-JSONL (re-validate each line, re-fill a missing hash, rewrite
   atomically per file). A self-heal / format-version pass; idempotent (a second
@@ -188,6 +192,9 @@ automatically when omitted.
   with a `hint:`, never a traceback).
 - `--scope`/`--visibility` select the scope. A **private**-scope document is
   never returned by a **public**-scope fetch (`can_serve`).
+- The `neo4j` backend stores `type` as a property and projects a derived node
+  label alongside the base `:Document` (e.g. `type="memory"` → `:Document:Memory`);
+  reads/sweeps stay `:Document`-global, so existing nodes need no migration.
 
 ## Migration (consumers)
 
@@ -216,8 +223,9 @@ _VALIDATE = """\
 
 Checks **envelope shape** for JSON piped on stdin (a single object or an array):
 `id` is a non-empty string, `content` is a string, `scope.visibility` is
-`public`/`private`, `metadata` is an object. A data-quality verb — it reports
-facts and exits `0` when the check ran (findings ride in the payload).
+`public`/`private`, `metadata` is an object, and an optional `type` matches
+`^[A-Za-z][A-Za-z0-9_]{0,63}$`. A data-quality verb — it reports facts and exits
+`0` when the check ran (findings ride in the payload).
 
 ## Usage
 

@@ -378,6 +378,9 @@ def _to_envelope(obj: dict[str, Any], transform: Transform | None) -> Envelope |
     knowing the consumer's legacy schema. The "already-canonical" test
     (``already.to_dict() == obj``) is exact because the Envelope round-trip is a
     stable fixpoint, so the consumer's transform need not itself be idempotent.
+    A canonical line written before the ``type`` field existed (contract < 5) is
+    compared on its own keys — still recognised as canonical, so the transform is
+    never re-applied to it; the rewrite just stamps the default ``type``.
 
     A shape error (missing ``id``, etc.) propagates to the caller, which maps it
     to a structured code-2 "corrupt line" error.
@@ -388,8 +391,12 @@ def _to_envelope(obj: dict[str, Any], transform: Transform | None) -> Envelope |
         already = Envelope.from_dict(obj)
     except (KeyError, TypeError, AttributeError, ValueError, CliError):
         already = None
-    if already is not None and already.to_dict() == obj:
-        return already
+    if already is not None:
+        canon = already.to_dict()
+        if "type" not in obj:  # pre-type canonical line: compare on its own keys
+            canon = {k: v for k, v in canon.items() if k != "type"}
+        if canon == obj:
+            return already
     return transform(obj)
 
 

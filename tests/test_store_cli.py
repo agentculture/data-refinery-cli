@@ -86,6 +86,67 @@ def test_store_put_diagnostics_not_in_json(
     json.loads(captured.out)  # stdout is pure JSON
 
 
+# --- typed envelopes (type flag / stdin / filter) ---------------------
+
+
+def test_store_put_type_flag_sets_type(
+    files_env: str, monkeypatch: pytest.MonkeyPatch, capsys: pytest.CaptureFixture[str]
+) -> None:
+    _set_stdin(monkeypatch, "")  # empty → flag path
+    rc = main(["store", "put", "--id", "m", "--content", "hi", "--type", "memory", "--json"])
+    assert rc == 0
+    assert json.loads(capsys.readouterr().out)["type"] == "memory"
+
+
+def test_store_put_type_defaults_to_document(
+    files_env: str, monkeypatch: pytest.MonkeyPatch, capsys: pytest.CaptureFixture[str]
+) -> None:
+    _set_stdin(monkeypatch, "")  # empty → flag path, no --type
+    rc = main(["store", "put", "--id", "d", "--content", "hi", "--json"])
+    assert rc == 0
+    assert json.loads(capsys.readouterr().out)["type"] == "document"
+
+
+def test_store_put_stdin_type_wins_over_flag(
+    files_env: str, monkeypatch: pytest.MonkeyPatch, capsys: pytest.CaptureFixture[str]
+) -> None:
+    # A piped envelope carries its own type; the --type flag on the same call
+    # must not override it (stdin wins).
+    _set_stdin(monkeypatch, '{"id":"a","content":"hello","type":"memory"}')
+    rc = main(["store", "put", "--type", "document", "--json"])
+    assert rc == 0
+    assert json.loads(capsys.readouterr().out)["type"] == "memory"
+
+
+def test_store_get_returns_type(
+    files_env: str, monkeypatch: pytest.MonkeyPatch, capsys: pytest.CaptureFixture[str]
+) -> None:
+    _set_stdin(monkeypatch, '{"id":"a","content":"hello","type":"memory"}')
+    main(["store", "put"])
+    capsys.readouterr()
+    rc = main(["store", "get", "a", "--json"])
+    assert rc == 0
+    assert json.loads(capsys.readouterr().out)["type"] == "memory"
+
+
+def test_store_list_type_filter(
+    files_env: str, monkeypatch: pytest.MonkeyPatch, capsys: pytest.CaptureFixture[str]
+) -> None:
+    _set_stdin(monkeypatch, "")  # both puts take the (empty-stdin) flag path
+    main(["store", "put", "--id", "m", "--content", "one", "--type", "memory"])
+    main(["store", "put", "--id", "d", "--content", "two"])  # defaults to document
+    capsys.readouterr()
+
+    main(["store", "list", "--type", "memory", "--json"])
+    memory_only = json.loads(capsys.readouterr().out)
+    assert [e["id"] for e in memory_only] == ["m"]
+    assert memory_only[0]["type"] == "memory"
+
+    main(["store", "list", "--json"])
+    everything = json.loads(capsys.readouterr().out)
+    assert {e["id"]: e["type"] for e in everything} == {"m": "memory", "d": "document"}
+
+
 # --- error paths (no traceback) ---------------------------------------
 
 
@@ -138,6 +199,31 @@ def test_store_put_stdin_missing_id_exits_1(
     assert "missing 'id'" in capsys.readouterr().err
 
 
+def test_store_put_bad_type_exits_1(
+    files_env: str, monkeypatch: pytest.MonkeyPatch, capsys: pytest.CaptureFixture[str]
+) -> None:
+    _set_stdin(monkeypatch, "")  # flag path
+    rc = main(["store", "put", "--id", "x", "--content", "y", "--type", "bad-dash"])
+    assert rc == 1
+    captured = capsys.readouterr()
+    assert captured.out == ""  # nothing on stdout
+    assert "hint:" in captured.err
+    assert "Traceback" not in captured.err
+
+
+def test_store_put_bad_type_json_mode_exits_1(
+    files_env: str, monkeypatch: pytest.MonkeyPatch, capsys: pytest.CaptureFixture[str]
+) -> None:
+    _set_stdin(monkeypatch, "")  # flag path
+    rc = main(["store", "put", "--id", "x", "--content", "y", "--type", "bad-dash", "--json"])
+    assert rc == 1
+    captured = capsys.readouterr()
+    assert captured.out == ""  # nothing on stdout
+    err = json.loads(captured.err)  # stderr is one JSON error object
+    assert err["code"] == 1
+    assert "Traceback" not in captured.err
+
+
 def test_store_put_stdin_bad_visibility_exits_1(
     files_env: str, monkeypatch: pytest.MonkeyPatch, capsys: pytest.CaptureFixture[str]
 ) -> None:
@@ -173,3 +259,13 @@ def test_store_put_get_list_text_mode(
 def test_store_list_empty_text(files_env: str, capsys: pytest.CaptureFixture[str]) -> None:
     main(["store", "list"])
     assert capsys.readouterr().out.strip() == "(empty)"
+
+
+def test_store_put_list_text_mode_shows_type(
+    files_env: str, monkeypatch: pytest.MonkeyPatch, capsys: pytest.CaptureFixture[str]
+) -> None:
+    _set_stdin(monkeypatch, "")  # flag path
+    main(["store", "put", "--id", "m", "--content", "hi", "--type", "memory"])
+    assert "type=memory" in capsys.readouterr().out  # put line carries the type
+    main(["store", "list"])
+    assert "type=memory" in capsys.readouterr().out  # list line carries the type
