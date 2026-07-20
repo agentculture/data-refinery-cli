@@ -74,8 +74,13 @@ def list(  # noqa: A001
     backend: str = DEFAULT_BACKEND,
     **kwargs: object,
 ) -> list[Envelope]:
-    """List every envelope visible to *scope* (optionally of a single *type*)."""
+    """List every envelope visible to *scope* (optionally of a single *type*).
+
+    A falsy *type* (``None`` or ``""``) means *no filter* — matching the CLI's
+    ``store list --type`` (``if args.type``), so both surfaces treat an empty
+    type identically. A non-empty type filters to an exact match.
+    """
     envelopes = get_backend(backend, **kwargs).list(scope)
-    if type is not None:
+    if type:
         envelopes = [e for e in envelopes if e.type == type]
     return envelopes

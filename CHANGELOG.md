@@ -19,6 +19,11 @@ adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0.html).
 - Contract version 4 → 5 (`docs/contract.md`): typed-envelope semantics, the neo4j label derivation, and the migrate stamping behavior documented as pinnable surface
 - `store migrate` self-canonicalise stamps `type: document` onto pre-type lines (one-time rewrite, byte-idempotent after); a consumer transform is never re-applied to a pre-type canonical line
 
+### Fixed
+
+- Review (PR #19): retyping a neo4j node now retires its old derived label in the same write (`memory` → `note` yields `:Document:Note`, never a stale `:Document:Memory:Note`), so a node's labels always reflect its current `type`; a corrupt stored `type` property surfaces as a code-2 environment fault before any label is interpolated
+- Review (PR #19): consistent falsy-`type` handling across surfaces — `validate` accepts a falsy `type` (`""`/`0`) exactly as Envelope construction coerces it, and an empty `type` filter (`store list --type ""`, `store.list(type="")`) means *no filter* on both the CLI and the library, so the two never diverge on the empty case
+
 ## [0.10.0] - 2026-07-06
 
 ### Added

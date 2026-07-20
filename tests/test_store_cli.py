@@ -146,6 +146,12 @@ def test_store_list_type_filter(
     everything = json.loads(capsys.readouterr().out)
     assert {e["id"]: e["type"] for e in everything} == {"m": "memory", "d": "document"}
 
+    # An empty --type is *no filter* (matches the library's list(type="")), so
+    # the CLI and the importable API agree on the empty case.
+    main(["store", "list", "--type", "", "--json"])
+    empty_filter = json.loads(capsys.readouterr().out)
+    assert {e["id"] for e in empty_filter} == {"m", "d"}
+
 
 # --- error paths (no traceback) ---------------------------------------
 

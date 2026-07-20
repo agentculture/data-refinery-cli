@@ -53,6 +53,14 @@ def test_validate_payload_type_absent_stays_valid() -> None:
     assert checks.validate_payload({"id": "a", "content": "x"})["valid"] is True
 
 
+def test_validate_payload_falsy_type_stays_valid() -> None:
+    # A falsy type ("" / 0 / false) is coerced to the default by Envelope
+    # construction, so `validate` must accept exactly what the store accepts —
+    # it must not flag what a `put` would happily store (issue #18 / PR #19 nit).
+    for falsy in ("", 0, False):
+        assert checks.validate_payload({"id": "a", "content": "x", "type": falsy})["valid"] is True
+
+
 # --- dedup (idempotent maintenance verb) -------------------------------
 
 

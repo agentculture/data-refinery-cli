@@ -101,6 +101,52 @@ def test_neo4j_typed_upsert_projects_additive_label(neo4j_backend) -> None:
     assert got is not None and got.type == "memory"  # type round-trips
 
 
+def test_neo4j_retype_retires_old_label(neo4j_backend) -> None:
+    # Retyping an existing id must not accumulate labels: memory -> note leaves
+    # exactly [:Document, :Note], never a stale :Memory alongside.
+    neo4j_backend.upsert(Envelope(id="a", content="x", type="memory"))
+    assert neo4j_backend._driver._store["a"]["_labels"] == ["Document", "Memory"]
+    neo4j_backend.upsert(Envelope(id="a", content="x2", type="note"))
+    node = neo4j_backend._driver._store["a"]
+    assert node["type"] == "note"
+    assert node["_labels"] == ["Document", "Note"]  # :Memory retired, not kept
+
+
+def test_neo4j_retype_to_default_removes_derived_label(neo4j_backend) -> None:
+    # memory -> document drops the derived label back to just :Document.
+    neo4j_backend.upsert(Envelope(id="a", content="x", type="memory"))
+    neo4j_backend.upsert(Envelope(id="a", content="x2"))  # default type
+    node = neo4j_backend._driver._store["a"]
+    assert node["type"] == "document"
+    assert node["_labels"] == ["Document"]
+
+
+def test_neo4j_same_type_reupsert_keeps_single_label(neo4j_backend) -> None:
+    # Re-putting the same id+type twice must not duplicate the derived label.
+    neo4j_backend.upsert(Envelope(id="a", content="x", type="memory"))
+    neo4j_backend.upsert(Envelope(id="a", content="x2", type="memory"))
+    assert neo4j_backend._driver._store["a"]["_labels"] == ["Document", "Memory"]
+
+
+def test_neo4j_upsert_rejects_corrupt_stored_type(neo4j_backend) -> None:
+    # A tampered/corrupt `type` property on an existing node is stored-data
+    # corruption (code 2), surfaced before any label is interpolated from it.
+    neo4j_backend._driver._store["a"] = {
+        "id": "a",
+        "content": "x",
+        "hash": "h",
+        "type": "bad-dash",  # not whitelist-valid
+        "metadata": "{}",
+        "scope_name": "default",
+        "scope_visibility": "public",
+        "_labels": ["Document"],
+    }
+    with pytest.raises(CliError) as exc:
+        neo4j_backend.upsert(Envelope(id="a", content="new", type="memory"))
+    assert exc.value.code == 2
+    assert neo4j_backend._driver._store["a"]["content"] == "x"  # not overwritten
+
+
 def test_neo4j_legacy_node_without_type_reads_as_document(neo4j_backend) -> None:
     # A pre-type node (no "type" property) reads back as the default type.
     neo4j_backend._driver._store["old"] = {

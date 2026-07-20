@@ -380,12 +380,17 @@ The **neo4j** backend stores `type` as a node property (the ground truth) and
 additionally projects a **derived node label** — the type with its first letter
 uppercased — *alongside* the unconditional `:Document` base label. So
 `type="memory"` yields `:Document:Memory`; the default `type="document"` adds no
-extra label. This is purely **additive**:
+extra label. `:Document` is **always** present — added, never removed:
 
 - **Reads/sweeps stay `:Document`-global.** `get` / `list` / `all` / `dedup` /
   `integrity` all match on the `:Document` base label, so they see every record
   regardless of type. **Existing nodes need zero migration** — the derived label
   is a bonus dimension, never a filter the base operations depend on.
+- **The derived label tracks the current type.** Retyping an existing node
+  (`memory` → `note`) retires the old derived label in the same write, so a
+  node's labels are `:Document:Note` — never a stale `:Document:Memory:Note`.
+  The label set therefore always reflects the node's current `type` property,
+  which is what makes `MATCH (:Memory)` browse-by-kind trustworthy.
 - **The derived label is an injection gate.** Labels cannot be parameterised in
   Cypher, so the label string is interpolated only after **re-validating** it
   against the same `^[A-Za-z][A-Za-z0-9_]{0,63}$` whitelist (defense in depth —
@@ -411,7 +416,9 @@ a pre-type canonical line is stamped without re-running the transform.
 
 - `store put --type <t>` sets the envelope type (default `document`); a
   stdin-piped JSON envelope carrying its own `"type"` **wins** over the flag.
-- `store list --type <t>` filters to envelopes of that type.
+- `store list --type <t>` filters to envelopes of that type. A **falsy** type
+  (`--type ""` on the CLI, `type=""`/`type=None` in the library) means *no
+  filter* — both surfaces treat the empty case identically.
 - Importable mirror: `data_refinery.store.list(..., type=...)` takes the same
   filter; `put`/`get` signatures are **unchanged** — the envelope carries the
   type.
@@ -428,6 +435,11 @@ a pre-type canonical line is stamped without re-running the transform.
 - **Injection-safe labels** — a derived neo4j label is interpolated only after
   re-passing the whitelist; an invalid type is rejected at construction and never
   reaches Cypher.
+- **Consistent falsy-type handling** — a falsy `type` (`""` / `0` / absent) is
+  coerced to `document` by construction, accepted by `validate`, and treated as
+  *no filter* by both `store list --type` and `store.list(type=...)`. `validate`
+  accepts exactly what a `put` would store; the CLI and library never diverge on
+  the empty case.
 
 ### Semver
 

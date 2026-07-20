@@ -14,10 +14,12 @@ node keeps ``:Document`` unconditionally — so store-wide sweeps (``list`` /
 ``all`` / ``dedup`` / ``integrity``) stay global and existing nodes need no
 migration — and a non-default type adds its derived label alongside
 (``type="memory"`` → ``:Document:Memory``), making the graph browsable and
-label-indexable per kind. Labels cannot be parameterised in Cypher, so the
-derived label is interpolated **only after** :func:`_type_label` re-validates it
-against the envelope type whitelist. The default URI + no-auth match the
-data-refinery stack (``bolt://localhost:7687``).
+label-indexable per kind. Retyping an existing node retires its old derived
+label in the same write, so a node's label set always reflects its current
+``type`` (never a stale accumulation). Labels cannot be parameterised in Cypher,
+so every interpolated label is derived **only after** :func:`_type_label`
+re-validates it against the envelope type whitelist. The default URI + no-auth
+match the data-refinery stack (``bolt://localhost:7687``).
 """
 
 from __future__ import annotations
@@ -62,13 +64,23 @@ def _type_label(type_: str) -> str:
     return type_[:1].upper() + type_[1:]
 
 
-def _upsert_query(label: str) -> str:
-    """The upsert with an additive consumer label.
+def _upsert_query(new_label: str, old_label: str | None = None) -> str:
+    """Build the upsert query: project *new_label*, retire a changed *old_label*.
 
-    The *label* placed in the query text MUST come from :func:`_type_label` —
-    that call is the whitelist gate in front of this interpolation.
+    Both labels MUST come from :func:`_type_label` — that call is the whitelist
+    gate in front of the interpolation here. A ``REMOVE`` is emitted only when an
+    existing node's derived label actually changes, so a node's label set always
+    reflects its current ``type`` (``memory`` → ``note`` yields ``:Document:Note``,
+    never a stale ``:Document:Memory:Note``). ``:Document`` is never added or
+    removed — it stays unconditional. For a new default-typed node this returns
+    exactly :data:`_UPSERT` (no ``REMOVE``, no ``SET`` label).
     """
-    return f"MERGE (d:Document {{id: $id}}) SET d:{label} " + _UPSERT_TAIL
+    clauses = "MERGE (d:Document {id: $id}) "
+    if old_label and old_label != _BASE_LABEL and old_label != new_label:
+        clauses += f"REMOVE d:{old_label} "
+    if new_label != _BASE_LABEL:
+        clauses += f"SET d:{new_label} "
+    return clauses + _UPSERT_TAIL
 
 
 _MATCH_ONE = "MATCH (d:Document {id: $id}) RETURN d"
@@ -117,9 +129,30 @@ class Neo4jBackend:
         non-default type additionally as a derived node label alongside the
         unconditional ``:Document`` (``memory`` → ``:Document:Memory``). The
         label is validated (:func:`_type_label`) before it is interpolated.
+        Retyping an existing node retires its previous derived label in the same
+        write, so the label set never accumulates stale kinds.
         """
-        label = _type_label(envelope.type)  # validate BEFORE building any query
-        if not self._run(_MATCH_ONE, {"id": envelope.id}):
+        new_label = _type_label(envelope.type)  # validate BEFORE building any query
+        rows = self._run(_MATCH_ONE, {"id": envelope.id})
+        old_label: str | None = None
+        if rows:
+            # Existing node: derive its current label so a changed type retires
+            # the old one. Reading the stored `type` and re-validating it keeps
+            # the whitelist gate in front of the REMOVE interpolation too; a
+            # tampered/corrupt stored type is an environment fault (code 2), not
+            # an injection vector.
+            old_type = rows[0]["d"].get("type", DEFAULT_TYPE)
+            if not isinstance(old_type, str) or not _TYPE_RE.match(old_type):
+                raise CliError(
+                    code=EXIT_ENV_ERROR,
+                    message=(
+                        f"corrupt 'type' property {old_type!r} on " f"Document node {envelope.id!r}"
+                    ),
+                    remediation="repair or remove the node's malformed 'type' property",
+                )
+            old_label = _type_label(old_type)
+        else:
+            # New id: dedup by content hash within the scope before creating.
             self._run(
                 _DEDUP_BY_HASH,
                 {
@@ -128,9 +161,8 @@ class Neo4jBackend:
                     "scope_visibility": envelope.scope.visibility,
                 },
             )
-        query = _UPSERT if label == _BASE_LABEL else _upsert_query(label)
         self._run(
-            query,
+            _upsert_query(new_label, old_label),
             {
                 "id": envelope.id,
                 "content": envelope.content,

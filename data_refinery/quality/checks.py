@@ -49,7 +49,10 @@ def validate_payload(obj: Any) -> dict[str, Any]:
     if not isinstance(_id, str) or not _id:
         errors.append("id: must be a non-empty string")
     _type = obj.get("type")
-    if _type is not None and not (isinstance(_type, str) and _TYPE_RE.match(_type)):
+    # Falsy (absent / "" / 0 / false) is not an error: Envelope construction
+    # coerces any falsy type to the default, so `validate` must accept exactly
+    # what the store would accept — flag only a *truthy* non-conforming type.
+    if _type and not (isinstance(_type, str) and _TYPE_RE.match(_type)):
         errors.append(f"type: must match {TYPE_PATTERN}")
     if not isinstance(obj.get("content", ""), str):
         errors.append("content: must be a string")
