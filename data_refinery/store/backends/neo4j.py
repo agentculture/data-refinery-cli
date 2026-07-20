@@ -143,11 +143,10 @@ class Neo4jBackend:
             # an injection vector.
             old_type = rows[0]["d"].get("type", DEFAULT_TYPE)
             if not isinstance(old_type, str) or not _TYPE_RE.match(old_type):
+                detail = f"corrupt 'type' property {old_type!r} on node {envelope.id!r}"
                 raise CliError(
                     code=EXIT_ENV_ERROR,
-                    message=(
-                        f"corrupt 'type' property {old_type!r} on " f"Document node {envelope.id!r}"
-                    ),
+                    message=detail,
                     remediation="repair or remove the node's malformed 'type' property",
                 )
             old_label = _type_label(old_type)

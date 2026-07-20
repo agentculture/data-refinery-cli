@@ -141,8 +141,9 @@ def test_neo4j_upsert_rejects_corrupt_stored_type(neo4j_backend) -> None:
         "scope_visibility": "public",
         "_labels": ["Document"],
     }
+    env = Envelope(id="a", content="new", type="memory")  # built outside the raises block
     with pytest.raises(CliError) as exc:
-        neo4j_backend.upsert(Envelope(id="a", content="new", type="memory"))
+        neo4j_backend.upsert(env)
     assert exc.value.code == 2
     assert neo4j_backend._driver._store["a"]["content"] == "x"  # not overwritten
 
