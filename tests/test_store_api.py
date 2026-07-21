@@ -26,6 +26,22 @@ def test_get_missing_returns_none(files_env: str) -> None:
     assert store.get("nope") is None
 
 
+def test_library_list_type_filter(files_env: str) -> None:
+    store.put(Envelope(id="m", content="one", type="memory"))
+    store.put(Envelope(id="d", content="two"))  # default 'document'
+    assert [e.id for e in store.list(type="memory")] == ["m"]
+    assert {e.id for e in store.list()} == {"m", "d"}  # no filter -> all
+
+
+def test_library_list_empty_type_means_no_filter(files_env: str) -> None:
+    # A falsy type ("" / None) is *no filter* — mirroring the CLI's `if args.type`,
+    # so both surfaces agree on the empty case (issue #18 / PR #19 nit).
+    store.put(Envelope(id="m", content="one", type="memory"))
+    store.put(Envelope(id="d", content="two"))
+    assert {e.id for e in store.list(type="")} == {"m", "d"}
+    assert {e.id for e in store.list(type=None)} == {"m", "d"}
+
+
 def test_library_respects_scope_no_leak(files_env: str) -> None:
     store.put(Envelope(id="p", content="secret", scope=Scope("vault", "private")))
     # public-scope library fetch never returns the private doc

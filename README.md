@@ -43,8 +43,10 @@ uv run teken cli doctor . --strict     # the agent-first rubric gate CI runs
 
 # Store + quality (files backend is dependency-free; no docker needed):
 echo '{"id":"a","content":"hello"}' | uv run data-refinery store put --json
+echo '{"id":"m","content":"noted"}' | uv run data-refinery store put --type memory --json
 uv run data-refinery store get a --json
 uv run data-refinery store list --json
+uv run data-refinery store list --type memory --json   # filter by envelope type
 uv run data-refinery store migrate --json      # re-canonicalise own JSONL (idempotent)
 uv run data-refinery integrity --json          # hash matches content?
 uv run data-refinery dedup --json              # collapse same-hash dups (idempotent)
@@ -86,10 +88,13 @@ store.put(env, backend="files", base_dir="/path/to/store", write_gitignore=True)
 | `doctor` | Check the agent-identity invariants (prompt-file-present, backend-consistency). |
 | `cli overview` | Describe the CLI surface itself. |
 
-The **envelope** is storage-neutral — `{id, hash, content, scope{name,
+The **envelope** is storage-neutral — `{id, type, hash, content, scope{name,
 visibility}, metadata}` with no memory semantics — and the store enforces a
 public/private **scope no-leak**: a private-scope document is never returned by a
-public-scope fetch, across every backend.
+public-scope fetch, across every backend. `type` (default `document`) describes
+*what the record is* and is orthogonal to `scope`: scope isolates, type
+describes; type never affects dedup or privacy. The `neo4j` backend also projects
+a derived node label from the type (e.g. `type="memory"` → `:Document:Memory`).
 
 Every command supports `--json`. Results go to stdout, errors/diagnostics to
 stderr (never mixed). Exit codes: `0` success, `1` user error, `2` environment

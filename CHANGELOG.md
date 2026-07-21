@@ -5,6 +5,25 @@ All notable changes to this project will be documented in this file.
 Format follows [Keep a Changelog](https://keepachangelog.com/). This project
 adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0.html).
 
+## [0.11.0] - 2026-07-21
+
+### Added
+
+- Typed envelopes (issue #18): first-class `type` on the storage Envelope (default `document`, whitelist `^[A-Za-z][A-Za-z0-9_]{0,63}$`, validated at every construction; invalid types exit 1 with a hint) — a describe axis orthogonal to `scope`'s isolate axis; dedup key `{hash, scope}` and the no-leak invariant unchanged
+- neo4j backend stores `type` as a node property and additively projects a derived label (`type=memory` → `:Document:Memory`); `:Document` stays unconditional so store-wide sweeps and existing nodes need zero migration; the derived label is re-validated against the whitelist immediately before Cypher interpolation (labels cannot be parameterised) — deliberately no per-process `DR_NEO4J_LABEL` env var: the label follows the data
+- `store put --type` and `store list --type` CLI flags, mirrored by the importable `data_refinery.store.list(type=...)` filter; a stdin-piped envelope's own `type` wins over the flag
+- `validate` quality verb shape-checks an optional `type` against the whitelist
+
+### Changed
+
+- Contract version 4 → 5 (`docs/contract.md`): typed-envelope semantics, the neo4j label derivation, and the migrate stamping behavior documented as pinnable surface
+- `store migrate` self-canonicalise stamps `type: document` onto pre-type lines (one-time rewrite, byte-idempotent after); a consumer transform is never re-applied to a pre-type canonical line
+
+### Fixed
+
+- Review (PR #19): retyping a neo4j node now retires its old derived label in the same write (`memory` → `note` yields `:Document:Note`, never a stale `:Document:Memory:Note`), so a node's labels always reflect its current `type`; a corrupt stored `type` property surfaces as a code-2 environment fault before any label is interpolated
+- Review (PR #19): consistent falsy-`type` handling across surfaces — `validate` accepts a falsy `type` (`""`/`0`) exactly as Envelope construction coerces it, and an empty `type` filter (`store list --type ""`, `store.list(type="")`) means *no filter* on both the CLI and the library, so the two never diverge on the empty case
+
 ## [0.10.0] - 2026-07-06
 
 ### Added

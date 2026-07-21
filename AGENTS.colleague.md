@@ -21,7 +21,8 @@ backend accepts an opt-in `write_gitignore=True` to write a fail-closed
 `.gitignore`, files-only, default off), and a
 **consumer-agnostic** data-quality surface (`validate`, `dedup`, `integrity`,
 `freshness`). It treats stored data as **opaque envelopes**
-(`{id, hash, content, scope, metadata}`) and never interprets them as "memories"
+(`{id, type, hash, content, scope, metadata}`; `type` describes the record —
+default `document`, orthogonal to `scope`) and never interprets them as "memories"
 — that semantics stays in eidetic, the first consumer over a
 subprocess-not-import boundary. Waves 1 (stack) and 2 (store + quality) are
 built; Wave 3's first slice (issue #8) — the **store-migration endpoint**

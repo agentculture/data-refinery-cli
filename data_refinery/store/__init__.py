@@ -64,11 +64,23 @@ def get(
 # `list` shadows the builtin within this module by design — the contract is
 # `data_refinery.store.list`. The body never needs the builtin (it returns the
 # backend's list verbatim), and the dev flake8 has no flake8-builtins plugin.
+# `type` likewise shadows the builtin within this body — it names the Envelope
+# field being filtered on. The type filter is applied backend-neutrally here in
+# the wrapper, not in the Backend protocol, so no adapter has to reimplement it.
 def list(  # noqa: A001
     *,
     scope: Scope = DEFAULT_SCOPE,
+    type: str | None = None,  # noqa: A002
     backend: str = DEFAULT_BACKEND,
     **kwargs: object,
 ) -> list[Envelope]:
-    """List every envelope visible to *scope*."""
-    return get_backend(backend, **kwargs).list(scope)
+    """List every envelope visible to *scope* (optionally of a single *type*).
+
+    A falsy *type* (``None`` or ``""``) means *no filter* — matching the CLI's
+    ``store list --type`` (``if args.type``), so both surfaces treat an empty
+    type identically. A non-empty type filters to an exact match.
+    """
+    envelopes = get_backend(backend, **kwargs).list(scope)
+    if type:
+        envelopes = [e for e in envelopes if e.type == type]
+    return envelopes

@@ -1,11 +1,20 @@
 """Storage-neutral document envelope + scope policy for data-refinery's store.
 
 The :class:`Envelope` is the generic, consumer-agnostic subset of what a stored
-document carries: an ``id``, a ``content`` blob, a content ``hash``, a named
-``scope`` with a visibility policy, and an opaque ``metadata`` bag. It
-deliberately has **no memory semantics** — fields like ``lifecycle`` / ``signal``
-/ ``recall_count`` / ``created`` are the *consumer's* concern and ride inside
-``metadata``; data-refinery never interprets them.
+document carries: an ``id``, a ``content`` blob, a content ``hash``, a ``type``
+naming what *kind* of thing the document is, a named ``scope`` with a visibility
+policy, and an opaque ``metadata`` bag. It deliberately has **no memory
+semantics** — fields like ``lifecycle`` / ``signal`` / ``recall_count`` /
+``created`` are the *consumer's* concern and ride inside ``metadata``;
+data-refinery never interprets them.
+
+``type`` and ``scope`` are orthogonal axes: **scope isolates** (who may read a
+document — the :func:`can_serve` no-leak invariant), **type describes** (what
+the document is — ``document``, ``memory``, …). ``type`` never partitions dedup
+or privacy; it exists so a store holding several kinds of data stays browsable
+and indexable per kind (the neo4j backend derives a node label from it). It is
+constrained to :data:`TYPE_PATTERN` at construction — the whitelist that makes
+the derived label safe to place in Cypher.
 
 :func:`can_serve` is the storage-neutral privacy invariant (the same scope
 policy eidetic uses — itself originally cited *from* data-refinery): a private
@@ -16,6 +25,7 @@ public scope or to any other scope.
 from __future__ import annotations
 
 import hashlib
+import re
 from dataclasses import dataclass, field
 from typing import Any, Literal, get_args
 
@@ -23,6 +33,37 @@ Visibility = Literal["public", "private"]
 # Single source of truth for the allowed visibilities — derived from the type so
 # the validation set can never drift from the `Visibility` literal.
 _VISIBILITIES: tuple[str, ...] = get_args(Visibility)
+
+DEFAULT_TYPE = "document"
+# Single source of truth for what an envelope `type` may look like. Deliberately
+# the shape of a safe Neo4j label (letters/digits/underscore, letter-first,
+# ≤64 chars): the neo4j backend derives a node label from the type and places it
+# in Cypher by interpolation (labels cannot be parameterised), so this whitelist
+# is the injection defense for every backend that renders the type into a query.
+TYPE_PATTERN = r"^[A-Za-z][A-Za-z0-9_]{0,63}$"
+_TYPE_RE = re.compile(TYPE_PATTERN)
+
+
+def validate_type(value: Any) -> str:
+    """Return *value* as a valid envelope type, raising :class:`CliError` (code 1).
+
+    Falsy (``None`` / ``""``) coerces to :data:`DEFAULT_TYPE`; anything else must
+    be a string matching :data:`TYPE_PATTERN`. The rejection is loud and
+    structured so a bad type can never travel to a backend that would interpolate
+    it into a query.
+    """
+    if not value:
+        return DEFAULT_TYPE
+    if isinstance(value, str) and _TYPE_RE.match(value):
+        return value
+    # Lazy import keeps envelope.py free of an import-time dep on the cli.
+    from data_refinery.cli._errors import EXIT_USER_ERROR, CliError
+
+    raise CliError(
+        code=EXIT_USER_ERROR,
+        message=f"envelope type must match {TYPE_PATTERN}, got {value!r}",
+        remediation="use a short letters/digits/underscore type like 'document' or 'memory'",
+    )
 
 
 @dataclass(frozen=True)
@@ -43,13 +84,14 @@ def content_hash(content: str) -> str:
 
 @dataclass
 class Envelope:
-    """A storage-neutral document: id + content + hash + scope + opaque metadata."""
+    """A storage-neutral document: id + content + hash + type + scope + metadata."""
 
     id: str
     content: str
     scope: Scope = DEFAULT_SCOPE
     metadata: dict[str, Any] = field(default_factory=dict)
     hash: str = ""
+    type: str = DEFAULT_TYPE
 
     def __post_init__(self) -> None:
         # Fill the content fingerprint when not supplied so `dedup`/`integrity`
@@ -59,10 +101,15 @@ class Envelope:
             object.__setattr__(self, "hash", content_hash(self.content))
         if not isinstance(self.metadata, dict):
             object.__setattr__(self, "metadata", {})
+        # Validate the type at every construction path (direct, from_dict, a
+        # backend's node/doc readback) — the one choke point that guarantees no
+        # backend ever sees a type outside the whitelist.
+        object.__setattr__(self, "type", validate_type(self.type))
 
     def to_dict(self) -> dict[str, Any]:
         return {
             "id": self.id,
+            "type": self.type,
             "hash": self.hash,
             "content": self.content,
             "scope": {"name": self.scope.name, "visibility": self.scope.visibility},
@@ -96,6 +143,9 @@ class Envelope:
             scope=scope,
             metadata=data.get("metadata") or {},
             hash=data.get("hash", ""),
+            # Absent on every pre-type document (contract < 5) → the default;
+            # an invalid value is rejected loudly by __post_init__.
+            type=data.get("type", DEFAULT_TYPE),
         )
 
 

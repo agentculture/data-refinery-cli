@@ -35,8 +35,9 @@ def test_to_dict_round_trips() -> None:
     )
     again = Envelope.from_dict(env.to_dict())
     assert again == env
-    # storage-neutral: only the five fields, no memory keys
-    assert set(env.to_dict()) == {"id", "hash", "content", "scope", "metadata"}
+    # storage-neutral: only the fixed field set, no memory keys
+    assert set(env.to_dict()) == {"id", "type", "hash", "content", "scope", "metadata"}
+    assert "type" in env.to_dict()
 
 
 def test_from_dict_tolerates_missing_optional_fields() -> None:
@@ -80,3 +81,51 @@ def test_from_dict_rejects_unknown_visibility() -> None:
     assert exc.value.code == 1
     assert "visibility" in exc.value.message
     assert "private" in exc.value.remediation
+
+
+# --- typed envelope (issue #18) ----------------------------------------
+
+
+def test_type_defaults_to_document() -> None:
+    assert Envelope(id="a", content="x").type == "document"
+
+
+def test_type_round_trips_through_dict() -> None:
+    env = Envelope(id="a", content="x", type="memory")
+    d = env.to_dict()
+    assert d["type"] == "memory"
+    assert Envelope.from_dict(d).type == "memory"
+
+
+def test_from_dict_pre_type_defaults_to_document() -> None:
+    # A pre-type document (no "type" key) reads back as the default type.
+    assert Envelope.from_dict({"id": "a", "content": "x"}).type == "document"
+
+
+@pytest.mark.parametrize("falsy", ["", None])
+def test_type_falsy_coerces_to_document(falsy) -> None:
+    assert Envelope(id="a", content="x", type=falsy).type == "document"
+
+
+@pytest.mark.parametrize("good", ["memory", "Memory", "training_example", "a", "x" * 64])
+def test_type_accepts_valid(good) -> None:
+    assert Envelope(id="a", content="x", type=good).type == good
+
+
+@pytest.mark.parametrize(
+    "bad",
+    [
+        "Document) DETACH DELETE (n",  # cypher injection
+        "lab`el",  # backtick (neo4j label quoting escape)
+        "1leading",  # must start with a letter
+        "with-dash",
+        "with space",
+        "x" * 65,  # one over the 64-char cap
+        5,  # non-string
+    ],
+)
+def test_type_rejects_invalid(bad) -> None:
+    with pytest.raises(CliError) as exc:
+        Envelope(id="a", content="x", type=bad)
+    assert exc.value.code == 1
+    assert exc.value.remediation

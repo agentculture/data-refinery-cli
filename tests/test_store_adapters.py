@@ -12,7 +12,7 @@ import pytest
 
 from data_refinery.cli._errors import CliError
 from data_refinery.store.backends.mongo import MongoBackend
-from data_refinery.store.backends.neo4j import Neo4jBackend
+from data_refinery.store.backends.neo4j import Neo4jBackend, _type_label
 from data_refinery.store.envelope import Envelope, Scope
 
 # --- missing optional driver → CliError code 2 (no traceback) -----------
@@ -51,6 +51,25 @@ def test_mongo_delete_missing_is_false(mongo_backend) -> None:
     assert mongo_backend.delete("ghost") is False
 
 
+def test_mongo_upserted_doc_carries_type(mongo_backend) -> None:
+    mongo_backend.upsert(Envelope(id="a", content="hi", type="memory"))
+    assert mongo_backend._collection.docs["a"]["type"] == "memory"
+
+
+def test_mongo_legacy_doc_without_type_reads_as_document(mongo_backend) -> None:
+    # A pre-type document (no "type" key) reads back as the default type.
+    mongo_backend._collection.docs["old"] = {
+        "_id": "old",
+        "id": "old",
+        "content": "x",
+        "hash": "h",
+        "scope": {"name": "default", "visibility": "public"},
+        "metadata": {},
+    }
+    got = mongo_backend.get("old", Scope("default", "public"))
+    assert got is not None and got.type == "document"
+
+
 # --- neo4j node shape ---------------------------------------------------
 
 
@@ -64,6 +83,117 @@ def test_neo4j_serialises_metadata_as_json(neo4j_backend) -> None:
 
 def test_neo4j_delete_missing_is_false(neo4j_backend) -> None:
     assert neo4j_backend.delete("ghost") is False
+
+
+def test_neo4j_default_type_projects_only_document_label(neo4j_backend) -> None:
+    neo4j_backend.upsert(Envelope(id="a", content="x"))
+    node = neo4j_backend._driver._store["a"]
+    assert node["type"] == "document"
+    assert node["_labels"] == ["Document"]  # no extra label for the default type
+
+
+def test_neo4j_typed_upsert_projects_additive_label(neo4j_backend) -> None:
+    neo4j_backend.upsert(Envelope(id="a", content="x", type="memory"))
+    node = neo4j_backend._driver._store["a"]
+    assert node["type"] == "memory"
+    assert node["_labels"] == ["Document", "Memory"]  # additive, keeps :Document
+    got = neo4j_backend.get("a", Scope("default", "public"))
+    assert got is not None and got.type == "memory"  # type round-trips
+
+
+def test_neo4j_retype_retires_old_label(neo4j_backend) -> None:
+    # Retyping an existing id must not accumulate labels: memory -> note leaves
+    # exactly [:Document, :Note], never a stale :Memory alongside.
+    neo4j_backend.upsert(Envelope(id="a", content="x", type="memory"))
+    assert neo4j_backend._driver._store["a"]["_labels"] == ["Document", "Memory"]
+    neo4j_backend.upsert(Envelope(id="a", content="x2", type="note"))
+    node = neo4j_backend._driver._store["a"]
+    assert node["type"] == "note"
+    assert node["_labels"] == ["Document", "Note"]  # :Memory retired, not kept
+
+
+def test_neo4j_retype_to_default_removes_derived_label(neo4j_backend) -> None:
+    # memory -> document drops the derived label back to just :Document.
+    neo4j_backend.upsert(Envelope(id="a", content="x", type="memory"))
+    neo4j_backend.upsert(Envelope(id="a", content="x2"))  # default type
+    node = neo4j_backend._driver._store["a"]
+    assert node["type"] == "document"
+    assert node["_labels"] == ["Document"]
+
+
+def test_neo4j_same_type_reupsert_keeps_single_label(neo4j_backend) -> None:
+    # Re-putting the same id+type twice must not duplicate the derived label.
+    neo4j_backend.upsert(Envelope(id="a", content="x", type="memory"))
+    neo4j_backend.upsert(Envelope(id="a", content="x2", type="memory"))
+    assert neo4j_backend._driver._store["a"]["_labels"] == ["Document", "Memory"]
+
+
+def test_neo4j_upsert_rejects_corrupt_stored_type(neo4j_backend) -> None:
+    # A tampered/corrupt `type` property on an existing node is stored-data
+    # corruption (code 2), surfaced before any label is interpolated from it.
+    neo4j_backend._driver._store["a"] = {
+        "id": "a",
+        "content": "x",
+        "hash": "h",
+        "type": "bad-dash",  # not whitelist-valid
+        "metadata": "{}",
+        "scope_name": "default",
+        "scope_visibility": "public",
+        "_labels": ["Document"],
+    }
+    env = Envelope(id="a", content="new", type="memory")  # built outside the raises block
+    with pytest.raises(CliError) as exc:
+        neo4j_backend.upsert(env)
+    assert exc.value.code == 2
+    assert neo4j_backend._driver._store["a"]["content"] == "x"  # not overwritten
+
+
+def test_neo4j_legacy_node_without_type_reads_as_document(neo4j_backend) -> None:
+    # A pre-type node (no "type" property) reads back as the default type.
+    neo4j_backend._driver._store["old"] = {
+        "id": "old",
+        "content": "x",
+        "hash": "h",
+        "metadata": "{}",
+        "scope_name": "default",
+        "scope_visibility": "public",
+    }
+    got = neo4j_backend.get("old", Scope("default", "public"))
+    assert got is not None and got.type == "document"
+
+
+def test_neo4j_upsert_rejects_tampered_type_without_writing(neo4j_backend) -> None:
+    # The Envelope dataclass is mutable, so a type can be tampered after
+    # __post_init__ validated it. The backend re-validates before interpolating
+    # the label into Cypher and refuses to write anything.
+    env = Envelope(id="a", content="x")
+    env.type = "Evil) DETACH DELETE (n"  # bypasses __post_init__
+    with pytest.raises(CliError) as exc:
+        neo4j_backend.upsert(env)
+    assert exc.value.code == 1
+    assert "a" not in neo4j_backend._driver._store  # nothing written
+
+
+@pytest.mark.parametrize(
+    "type_, label",
+    [
+        ("memory", "Memory"),
+        ("document", "Document"),
+        ("training_example", "Training_example"),
+    ],
+)
+def test_type_label_derives_capitalised_label(type_: str, label: str) -> None:
+    assert _type_label(type_) == label
+
+
+@pytest.mark.parametrize(
+    "bad",
+    ["Document) DETACH DELETE (n", "lab`el", "1leading", "with-dash", "x" * 65],
+)
+def test_type_label_rejects_injection(bad: str) -> None:
+    with pytest.raises(CliError) as exc:
+        _type_label(bad)
+    assert exc.value.code == 1
 
 
 def test_neo4j_corrupt_metadata_raises_cli_error(neo4j_backend) -> None:
