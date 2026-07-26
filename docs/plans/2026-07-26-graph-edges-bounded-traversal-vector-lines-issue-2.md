@@ -20,7 +20,7 @@ slug: `graph-edges-bounded-traversal-vector-lines-issue-2` · status: `exported`
 
 ### t2 — neo4j edge projection: LINKS_TO/SUPERSEDES constants, transactional reconcile, placeholder nodes, placeholder dedup-as-insert — data_refinery/store/backends/neo4j.py + extended _FakeNeo4jSession (tests/conftest.py) + tests/test_store_adapters.py
 
-- instruction: read the spec's c2/c3/c16/c26-c28 requirements + instructions first; touch ONLY data_refinery/store/backends/neo4j.py, tests/conftest.py, tests/test_store_adapters.py; extend the fake BEFORE the adapter (unknown Cypher failing loudly is the guard); the reconcile must be one statement/tx; remember the existing-id branch skips _DEDUP_BY_HASH — placeholder conversion must dedup as an insert (the three-put test)
+- instruction: read the spec's c2/c3/c16/c26-c28 requirements + instructions first; touch ONLY data_refinery/store/backends/neo4j.py, tests/conftest.py, tests/test_store_adapters.py; extend the fake BEFORE the adapter (unknown Cypher failing loudly is the guard); the reconcile must be one statement/tx; remember the existing-id branch skips `_DEDUP_BY_HASH` — placeholder conversion must dedup as an insert (the three-put test)
 - covers: c2, c3, c8, c16, c26, c27, c28, h2, h3, h9, h22, h23, h24
 - acceptance:
   - upsert with links=[a,b], supersedes=c yields exactly (d)-[:LINKS_TO]->(a),(b) and (d)-[:SUPERSEDES]->(c); re-upsert with links=[a] removes the stale b edge; an identical second upsert changes nothing
@@ -53,7 +53,7 @@ slug: `graph-edges-bounded-traversal-vector-lines-issue-2` · status: `exported`
 
 ### t5 — Docs + Contract 6 + tier-3 closure + version bump: explain catalog, learn, overview, README, docs/contract.md, mongo docstring check, pyproject/CHANGELOG
 
-- instruction: six-surface checklist in one commit: catalog.py ENTRIES + a _STORE_NEIGHBORS block, learn.py _TEXT, overview.py _VERBS, README table, docs/contract.md Contract 6 (neighbors JSON shape, default bounds, edge projection + placeholder convention, tier-3 closure VERBATIM: 'record text is the atomic citable unit, a verbatim quote/copy backup of source; anything LLM-written is degraded from source'), contract version 5->6; bump package minor via the version-bump skill; run teken cli doctor . --strict before done
+- instruction: six-surface checklist in one commit: catalog.py ENTRIES + a `_STORE_NEIGHBORS` block, learn.py `_TEXT`, overview.py `_VERBS`, README table, docs/contract.md Contract 6 (neighbors JSON shape, default bounds, edge projection + placeholder convention, tier-3 closure VERBATIM: 'record text is the atomic citable unit, a verbatim quote/copy backup of source; anything LLM-written is degraded from source'), contract version 5->6; bump package minor via the version-bump skill; run teken cli doctor . --strict before done
 - depends on: t2, t4
 - covers: c7, c15, h6, h8
 - acceptance:
