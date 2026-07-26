@@ -13,7 +13,11 @@ import sys
 
 import pytest
 
-from data_refinery.cli import main
+import data_refinery.store as store
+from data_refinery.cli import _build_parser, main
+from data_refinery.store import neighbors as lib_neighbors
+from data_refinery.store.envelope import Scope
+from data_refinery.store.neighbors import DEFAULT_DEPTH, DEFAULT_MAX_NODES
 
 
 def _set_stdin(monkeypatch: pytest.MonkeyPatch, text: str) -> None:
@@ -275,3 +279,182 @@ def test_store_put_list_text_mode_shows_type(
     assert "type=memory" in capsys.readouterr().out  # put line carries the type
     main(["store", "list"])
     assert "type=memory" in capsys.readouterr().out  # list line carries the type
+
+
+# --- neighbors (t4: bounded scope-filtered graph traversal) ------------
+#
+# Setup goes straight through the importable `data_refinery.store` library
+# (`store.put`) rather than `data-refinery store put`, since building a graph
+# needs `metadata={"links": [...]}` and the CLI's put only exposes that via a
+# piped JSON envelope. `files_env` points both the library call and the CLI
+# invocation at the same throwaway DR_DATA_DIR, so they share one store.
+
+
+def _seed_chain(files_env: str) -> None:
+    """a -> b -> c, one hop each, distinct content (upsert dedups by hash)."""
+    store.put(store.Envelope(id="a", content="alpha", metadata={"links": ["b"]}))
+    store.put(store.Envelope(id="b", content="bravo", metadata={"links": ["c"]}))
+    store.put(store.Envelope(id="c", content="charlie"))
+
+
+# --- criterion 4: defaults come from the imported constants, never literals
+
+
+def test_store_neighbors_default_bounds_equal_imported_constants() -> None:
+    parser = _build_parser()
+    ns = parser.parse_args(["store", "neighbors", "a"])
+    assert ns.depth == DEFAULT_DEPTH
+    assert ns.max_nodes == DEFAULT_MAX_NODES
+
+
+# --- criterion 1 + 4: json mode is one line, matches the library's to_dict()
+
+
+def test_store_neighbors_json_mode_matches_library_shape_exactly(
+    files_env: str, capsys: pytest.CaptureFixture[str]
+) -> None:
+    _seed_chain(files_env)
+    rc = main(["store", "neighbors", "a", "--json"])
+    assert rc == 0
+    captured = capsys.readouterr()
+    assert captured.err == ""  # never mixed
+    assert len(captured.out.strip().splitlines()) == 1  # one JSON line
+    cli_payload = json.loads(captured.out)
+    expected = lib_neighbors(["a"]).to_dict()  # same call, straight through the library
+    assert cli_payload == expected
+    assert list(cli_payload) == ["nodes", "edges", "truncated"]
+    assert [n["envelope"]["id"] for n in cli_payload["nodes"]] == ["a", "b"]
+    assert cli_payload["edges"] == [{"src": "a", "rel": "LINKS_TO", "dst": "b"}]
+    # 'c' sits one hop past the default depth=1 horizon
+    assert cli_payload["truncated"] is True
+
+
+# --- criterion 1 + 5: text mode is readable, never mixed with stderr
+
+
+def test_store_neighbors_text_mode_is_readable(
+    files_env: str, capsys: pytest.CaptureFixture[str]
+) -> None:
+    _seed_chain(files_env)
+    rc = main(["store", "neighbors", "a", "--depth", "2"])
+    assert rc == 0
+    captured = capsys.readouterr()
+    assert captured.err == ""  # never mixed
+    out = captured.out
+    assert "a" in out and "depth=0" in out and "via=seed" in out
+    assert "b" in out and "depth=1" in out and "via=LINKS_TO" in out
+    assert "c" in out and "depth=2" in out
+    assert "a -LINKS_TO-> b" in out
+    assert "b -LINKS_TO-> c" in out
+    assert "truncated: False" in out  # depth=2 reaches the whole chain
+
+
+def test_store_neighbors_text_mode_reports_truncation(
+    files_env: str, capsys: pytest.CaptureFixture[str]
+) -> None:
+    _seed_chain(files_env)
+    rc = main(["store", "neighbors", "a"])  # default depth=1 cuts 'c'
+    assert rc == 0
+    out = capsys.readouterr().out
+    assert "- a depth=0 via=seed" in out
+    assert "- b depth=1 via=LINKS_TO" in out
+    assert "- c depth=" not in out  # cut by the default depth=1 horizon
+    assert "truncated: True" in out
+
+
+# --- criterion 2: negative bounds are a user-input error (exit 1, hint) ---
+
+
+def test_store_neighbors_negative_depth_exits_1_text_mode(
+    files_env: str, capsys: pytest.CaptureFixture[str]
+) -> None:
+    rc = main(["store", "neighbors", "a", "--depth", "-1"])
+    assert rc == 1
+    captured = capsys.readouterr()
+    assert captured.out == ""
+    assert captured.err.startswith("error:") and "hint:" in captured.err
+    assert "Traceback" not in captured.err
+
+
+def test_store_neighbors_negative_depth_exits_1_json_mode(
+    files_env: str, capsys: pytest.CaptureFixture[str]
+) -> None:
+    rc = main(["store", "neighbors", "a", "--depth", "-1", "--json"])
+    assert rc == 1
+    captured = capsys.readouterr()
+    assert captured.out == ""
+    err = json.loads(captured.err)
+    assert err["code"] == 1
+    assert err["remediation"]
+    assert "Traceback" not in captured.err
+
+
+def test_store_neighbors_negative_max_nodes_exits_1_text_mode(
+    files_env: str, capsys: pytest.CaptureFixture[str]
+) -> None:
+    rc = main(["store", "neighbors", "a", "--max-nodes", "-5"])
+    assert rc == 1
+    captured = capsys.readouterr()
+    assert captured.out == ""
+    assert captured.err.startswith("error:") and "hint:" in captured.err
+    assert "Traceback" not in captured.err
+
+
+def test_store_neighbors_negative_max_nodes_exits_1_json_mode(
+    files_env: str, capsys: pytest.CaptureFixture[str]
+) -> None:
+    rc = main(["store", "neighbors", "a", "--max-nodes", "-5", "--json"])
+    assert rc == 1
+    captured = capsys.readouterr()
+    assert captured.out == ""
+    err = json.loads(captured.err)
+    assert err["code"] == 1
+    assert err["remediation"]
+    assert "Traceback" not in captured.err
+
+
+# --- criterion 3: missing [store] extra is a code-2 environment error ----
+
+
+def test_store_neighbors_missing_extra_exits_2(
+    files_env: str, capsys: pytest.CaptureFixture[str]
+) -> None:
+    rc = main(["store", "neighbors", "a", "--backend", "mongo"])
+    assert rc == 2
+    err = capsys.readouterr().err
+    assert err.startswith("error:") and "hint:" in err
+    assert "[store]" in err
+    assert "Traceback" not in err
+
+
+def test_store_neighbors_missing_extra_exits_2_neo4j(
+    files_env: str, capsys: pytest.CaptureFixture[str]
+) -> None:
+    rc = main(["store", "neighbors", "a", "--backend", "neo4j", "--json"])
+    assert rc == 2
+    err = json.loads(capsys.readouterr().err)
+    assert err["code"] == 2
+    assert "[store]" in err["remediation"]
+
+
+# --- scope / visibility are honored (no-leak invariant holds over the CLI)
+
+
+def test_store_neighbors_scope_and_visibility_are_honored(
+    files_env: str, capsys: pytest.CaptureFixture[str]
+) -> None:
+    store.put(store.Envelope(id="pub", content="shared", metadata={"links": ["priv"]}))
+    store.put(store.Envelope(id="priv", content="secret", scope=Scope("vault", "private")))
+
+    rc = main(["store", "neighbors", "pub", "--json"])
+    assert rc == 0
+    public_payload = json.loads(capsys.readouterr().out)
+    assert [n["envelope"]["id"] for n in public_payload["nodes"]] == ["pub"]
+    assert public_payload["edges"] == []  # the private hop leaves no trace
+
+    rc = main(
+        ["store", "neighbors", "pub", "--scope", "vault", "--visibility", "private", "--json"]
+    )
+    assert rc == 0
+    private_payload = json.loads(capsys.readouterr().out)
+    assert [n["envelope"]["id"] for n in private_payload["nodes"]] == ["pub", "priv"]
