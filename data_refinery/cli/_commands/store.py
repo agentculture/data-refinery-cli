@@ -20,7 +20,9 @@ from data_refinery.cli._errors import EXIT_USER_ERROR, CliError
 from data_refinery.cli._output import emit_result
 from data_refinery.store import get_backend
 from data_refinery.store import migrate as store_migrate
+from data_refinery.store import neighbors as store_neighbors
 from data_refinery.store.envelope import DEFAULT_SCOPE, DEFAULT_TYPE, Envelope, Scope
+from data_refinery.store.neighbors import DEFAULT_DEPTH, DEFAULT_MAX_NODES
 
 _BACKENDS = ("files", "mongo", "neo4j")
 
@@ -160,6 +162,63 @@ def cmd_store_migrate(args: argparse.Namespace) -> int:
     return 0
 
 
+def cmd_store_neighbors(args: argparse.Namespace) -> None:
+    """Bounded, scope-filtered graph traversal from one or more seed ids.
+
+    Returns ``None`` rather than ``0``: every failure path here raises
+    :class:`CliError`, so a return value could only ever be the one success
+    code, and the dispatcher already maps ``None`` to exit 0. The older
+    handlers still ``return 0`` — see the repo-wide cleanup issue.
+
+    A thin argv-to-library shim over :func:`data_refinery.store.neighbors` — no
+    callable crosses argv here (unlike ``store migrate``): every argument is a
+    scalar or a list, so the library call is built straight from parsed argv.
+    Bound validation happens **here**, before dispatch: the library clamps a
+    negative ``depth``/``max_nodes`` defensively, but a negative bound reaching
+    this verb is a user-input mistake, so it is rejected with an exit-1 hint
+    rather than silently clamped.
+    """
+    json_mode = bool(getattr(args, "json", False))
+    if args.depth < 0:
+        raise CliError(
+            code=EXIT_USER_ERROR,
+            message=f"--depth must be >= 0, got {args.depth}",
+            remediation="pass a non-negative --depth, e.g. --depth 1",
+        )
+    if args.max_nodes < 0:
+        raise CliError(
+            code=EXIT_USER_ERROR,
+            message=f"--max-nodes must be >= 0, got {args.max_nodes}",
+            remediation="pass a non-negative --max-nodes, e.g. --max-nodes 20",
+        )
+    result = store_neighbors(
+        args.seeds,
+        scope=_scope_from_args(args),
+        depth=args.depth,
+        max_nodes=args.max_nodes,
+        backend=args.backend,
+    )
+    if json_mode:
+        emit_result(result.to_dict(), json_mode=True)
+        return
+
+    lines = ["nodes:"]
+    if not result.nodes:
+        lines.append("(none)")
+    else:
+        for node in result.nodes:
+            via = node.via or "seed"
+            lines.append(f"- {node.envelope.id} depth={node.depth} via={via}")
+    lines.append("edges:")
+    if result.edges:
+        for edge in result.edges:
+            lines.append(f"- {edge.src} -{edge.rel}-> {edge.dst}")
+    else:
+        lines.append("(none)")
+    lines.append(f"truncated: {result.truncated}")
+    emit_result("\n".join(lines), json_mode=False)
+
+
 def _store_overview(args: argparse.Namespace) -> int:
     """`data-refinery store` with no sub-verb prints the noun's overview."""
     from data_refinery.cli._commands.overview import emit_overview
@@ -172,6 +231,7 @@ def _store_overview(args: argparse.Namespace) -> int:
                 "store get <id> — fetch an envelope visible to a scope",
                 "store list — list envelopes visible to a scope",
                 "store migrate — re-canonicalise the store's own Envelope-JSONL (self-heal)",
+                "store neighbors <id...> — bounded, scope-filtered graph traversal",
             ],
         },
         {
@@ -268,6 +328,32 @@ def register(sub: argparse._SubParsersAction) -> None:
     )
     _add_json_flag(mig)
     mig.set_defaults(func=cmd_store_migrate)
+
+    nb = verb.add_parser(
+        "neighbors",
+        help="Bounded, scope-filtered graph traversal from one or more seed ids.",
+    )
+    nb.add_argument("seeds", nargs="+", help="Seed envelope id(s) to traverse from.")
+    nb.add_argument(
+        "--depth",
+        type=int,
+        default=DEFAULT_DEPTH,
+        help=f"Max hop distance from the seeds (default: {DEFAULT_DEPTH}).",
+    )
+    nb.add_argument(
+        "--max-nodes",
+        dest="max_nodes",
+        type=int,
+        default=DEFAULT_MAX_NODES,
+        help=(
+            "Max discovered nodes; seeds are exempt from the budget "
+            f"(default: {DEFAULT_MAX_NODES})."
+        ),
+    )
+    _add_scope_flags(nb)
+    _add_backend_flag(nb)
+    _add_json_flag(nb)
+    nb.set_defaults(func=cmd_store_neighbors)
 
     ov = verb.add_parser("overview", help="Describe the store noun.")
     _add_json_flag(ov)

@@ -32,6 +32,7 @@ Commands
   data-refinery cli overview       Describe the CLI surface itself.
   data-refinery stack up|down|status   Manage the storage substrate.
   data-refinery store put|get|list     Put/get/list opaque envelopes.
+  data-refinery store neighbors <id>..  Bounded, scope-filtered graph traversal.
   data-refinery validate           Check envelope shape (JSON on stdin).
   data-refinery dedup              Collapse same-hash duplicates (idempotent).
   data-refinery integrity          Check stored hash matches sha256(content).
@@ -71,6 +72,10 @@ def _as_json_payload() -> dict[str, object]:
             {"path": ["cli", "overview"], "summary": "Describe the CLI surface."},
             {"path": ["stack"], "summary": "Manage the storage substrate (up/down/status)."},
             {"path": ["store"], "summary": "Put/get/list opaque envelopes in the store."},
+            {
+                "path": ["store", "neighbors"],
+                "summary": "Bounded, scope-filtered graph traversal from seed ids.",
+            },
             {"path": ["validate"], "summary": "Check envelope shape (JSON on stdin)."},
             {"path": ["dedup"], "summary": "Collapse same-hash duplicates (idempotent)."},
             {"path": ["integrity"], "summary": "Check stored hash matches sha256(content)."},
