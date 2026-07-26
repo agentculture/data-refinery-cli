@@ -1,0 +1,714 @@
+{
+  "slug": "graph-edges-bounded-traversal-vector-lines-issue-2",
+  "title": "graph edges + bounded traversal + vector lines (issue 20)",
+  "schema_version": 3,
+  "status": "exported",
+  "created": "2026-07-26T03:54:14Z",
+  "updated": "2026-07-26T04:32:31Z",
+  "claims": [
+    {
+      "id": "c1",
+      "kind": "announcement",
+      "text": "data-refinery's store grows real graph edges, a bounded scope-filtered neighbors traversal, and persisted vector/chunk lines \u2014 eidetic's composite recall bundle (eidetic-cli#37) upgrades from client-side degrade to full tiers entirely through data_refinery.store imports",
+      "origin": "user",
+      "status": "confirmed",
+      "honesty_conditions": [
+        {
+          "id": "h1",
+          "text": "eidetic can build all four bundle tiers through data_refinery.store imports alone \u2014 zero Cypher or file-format knowledge crosses the boundary (the issue's own final acceptance criterion)",
+          "status": "confirmed",
+          "instruction": ""
+        }
+      ],
+      "hard_questions": [],
+      "links": [],
+      "instruction": "verify at the end by grepping eidetic's diff for 'cypher|jsonl|_MATCH|MERGE' \u2014 the consumer change must contain none of it, only data_refinery.store call sites"
+    },
+    {
+      "id": "c2",
+      "kind": "requirement",
+      "text": "neo4j upsert projects metadata['links'] (list[str]) / metadata['supersedes'] (str|None) into first-class relationships between :Document nodes \u2014 today backends/neo4j.py has zero edge Cypher (four fixed single-node queries, neo4j.py:41-92, metadata an opaque JSON string at :170); upsert (:119-174) must additionally MERGE edges and reconcile them on re-upsert; delete already DETACH DELETEs (:194-198) so edges drop with the node",
+      "origin": "llm",
+      "status": "confirmed",
+      "honesty_conditions": [
+        {
+          "id": "h2",
+          "text": "after upsert of an envelope with links=[a,b] and supersedes=c, the graph holds exactly (d)-[:LINKS_TO]->(a),(b) and (d)-[:SUPERSEDES]->(c); a re-upsert with links=[a] removes the stale b edge; a second identical upsert changes nothing (reconciliation is idempotent)",
+          "status": "confirmed",
+          "instruction": ""
+        }
+      ],
+      "hard_questions": [],
+      "links": [],
+      "instruction": "project edges inside upsert after the node MERGE: read metadata['links'] (list) / metadata['supersedes'] (single id), tolerate absent or malformed values as no-edges; MERGE each edge and delete stale LINKS_TO/SUPERSEDES edges not in the new set so re-upsert reconciles; extend _FakeNeo4jSession with the new query constants"
+    },
+    {
+      "id": "c3",
+      "kind": "requirement",
+      "text": "relationship types stay fixed identifiers (LINKS_TO / SUPERSEDES), never interpolated from data; any dynamic Cypher fragment follows the issue-18 validate-before-interpolate double-gate precedent (_type_label at neo4j.py:49-64, re-validated at :135-151 including read-back of stored values)",
+      "origin": "llm",
+      "status": "confirmed",
+      "honesty_conditions": [
+        {
+          "id": "h3",
+          "text": "LINKS_TO and SUPERSEDES appear only as literal constants in the adapter \u2014 no caller-supplied string ever reaches relationship-type or label position without passing the issue-18 whitelist re-validation",
+          "status": "confirmed",
+          "instruction": ""
+        }
+      ],
+      "hard_questions": [],
+      "links": [],
+      "instruction": "declare relationship types as module-level literal constants next to the existing Cypher constants; no f-string ever places caller data in type/label position; if Sonar flags the query building, mirror the recorded S6353 pushback rationale rather than widening the whitelist"
+    },
+    {
+      "id": "c4",
+      "kind": "requirement",
+      "text": "store.neighbors(seed_ids, *, depth, max_nodes, scope, backend) lands as a module-level store function gated like migrate \u2014 function-level dispatch outside the 5-method Backend Protocol (backend.py:33-44), so files/mongo stay untouched by the Protocol; unsupported-backend-for-verb exits 1 (migrate.py:63-71 precedent), missing optional driver exits 2 (neo4j.py:208-215)",
+      "origin": "llm",
+      "status": "rejected",
+      "honesty_conditions": [],
+      "hard_questions": [],
+      "links": [],
+      "instruction": ""
+    },
+    {
+      "id": "c5",
+      "kind": "requirement",
+      "text": "scope filtering applies at every hop: each discovered node passes can_serve exactly like list does today (files.py:280-286 _visible, mongo.py:108-114, neo4j.py:176-189), and a scope-rejected node is a dead end whose edges are never expanded \u2014 mirroring eidetic's proven no-leak predicate (eidetic recall.py:140-166, traverse.py:96-174) and its planted-private-link e2e test",
+      "origin": "llm",
+      "status": "confirmed",
+      "honesty_conditions": [
+        {
+          "id": "h4",
+          "text": "a public-scope neighbors() call whose seed links to a private record never returns that record AND never traverses through it to anything beyond \u2014 proven by planted-private-link tests parametrized over all three backends",
+          "status": "confirmed",
+          "instruction": ""
+        }
+      ],
+      "hard_questions": [],
+      "links": [],
+      "instruction": "resolve every hop through the backend's scope-filtered get path; a can_serve-rejected node is a dead end whose edges are never enqueued; write the planted-private-link test first, parametrized over the files/mongo/neo4j fixture"
+    },
+    {
+      "id": "c6",
+      "kind": "requirement",
+      "text": "neighbors() returns what the consumer already reads: per-node (envelope, depth, via-kind) plus an edge list and a truncated flag \u2014 eidetic's _traverse (recall.py:206-223) reads node.record/node.depth and surfaces TraversalResult.truncated verbatim; its tests pin truncated = genuinely-admissible material actually cut (traverse.py:123-145 resolves-and-tests before counting), so the server-side flag matches that semantic or eidetic keeps resolving client-side",
+      "origin": "llm",
+      "status": "confirmed",
+      "honesty_conditions": [
+        {
+          "id": "h5",
+          "text": "eidetic's _traverse becomes a thin mapping from the neighbors() result to TraversalNode(record, depth, via) + truncated with every existing eidetic traversal/bundle test passing unmodified \u2014 including truncated meaning genuinely-admissible material actually cut",
+          "status": "confirmed",
+          "instruction": ""
+        }
+      ],
+      "hard_questions": [],
+      "links": [],
+      "instruction": "return a small result type \u2014 nodes as (envelope, depth, via) in discovery order, edges as (src, rel, dst), truncated: bool \u2014 and set truncated only after resolving-and-testing that cut material was genuinely admissible (mirror eidetic traverse.py:123-145)"
+    },
+    {
+      "id": "c7",
+      "kind": "requirement",
+      "text": "the store neighbors CLI verb repeats the six-surface checklist every prior verb touched: register() in cli/_commands/store.py:229-274, explain catalog ENTRIES (catalog.py:342-373), learn text (learn.py:14-57), overview subjects (overview.py:27-37), README verb table (:73-89), and docs/contract.md \u2014 new verb = minor bump per the versioning table (:449-459), contract version 5 to 6",
+      "origin": "llm",
+      "status": "confirmed",
+      "honesty_conditions": [
+        {
+          "id": "h6",
+          "text": "explain 'store neighbors' resolves, learn/overview mention the verb, the README table lists it, docs/contract.md pins its exact JSON shape under contract version 6, and teken cli doctor --strict passes",
+          "status": "confirmed",
+          "instruction": ""
+        }
+      ],
+      "hard_questions": [],
+      "links": [],
+      "instruction": "run the six-surface checklist as one commit: register() parser + cmd_store_neighbors shim, catalog entry, learn text, overview line, README row, contract.md Contract 6 section; minor package version bump via the version-bump skill"
+    },
+    {
+      "id": "c8",
+      "kind": "requirement",
+      "text": "tests join the existing offline harness: extend the recorded-Cypher fake (_FakeNeo4jSession, conftest.py:99-170, which asserts Cypher against the adapter's own constants), add neighbors no-leak cases to the parametrized backend suite (test_scope_no_leak.py over conftest.py:202-209), keep 'import neo4j' inside function bodies (test_no_optional_top_import.py AST walk), and test the capability gate at both library level and CLI level in --json and text modes (test_store_migrate.py:403-408, :469-477 precedent)",
+      "origin": "llm",
+      "status": "confirmed",
+      "honesty_conditions": [
+        {
+          "id": "h7",
+          "text": "the full pytest suite passes offline (no docker, no network): the extended _FakeNeo4jSession recognizes the new edge/traversal Cypher against the adapter's own constants, test_no_optional_top_import still passes, and test_scope_no_leak gains neighbors cases over the three-backend fixture",
+          "status": "confirmed",
+          "instruction": ""
+        }
+      ],
+      "hard_questions": [],
+      "links": [],
+      "instruction": "extend the conftest fakes before touching the adapter (the fake asserting unknown Cypher loudly is the guard); keep every 'import neo4j' inside function bodies; add neighbors cases to test_scope_no_leak.py over the shared backend fixture"
+    },
+    {
+      "id": "c9",
+      "kind": "assumption",
+      "text": "eidetic consumes purely via imports \u2014 backend.py:31-34 is the sole data_refinery import site and the pin is 'data-refinery-cli[store]>=0.6,<0.7' (eidetic pyproject:24) \u2014 so shipping requires an eidetic-side pin bump; eidetic keeps its client-side can_serve predicate as defense-in-depth regardless (recall.py:151 comment), so the store-side per-hop filter is necessary but never solely relied upon",
+      "origin": "llm",
+      "status": "confirmed",
+      "honesty_conditions": [],
+      "hard_questions": [],
+      "links": [],
+      "instruction": "when shipped, comment on issue #20 and eidetic-cli#37 with the new version + the passthrough swap needed (pin bump past 0.6, _traverse to store.neighbors mapping) so the consumer-side follow-up is filed, not assumed"
+    },
+    {
+      "id": "c10",
+      "kind": "boundary",
+      "text": "scope and dedup semantics stay unchanged (the issue's own 'same additive spirit as 0.11 typed labels'): dedup key {hash, scope} never gains an edge dimension, can_serve stays fail-closed, and all() remains the unfiltered maintenance path (test_all_is_unfiltered_maintenance_path, test_scope_no_leak.py:22-51) \u2014 neighbors takes the get/list-shaped filtered tier, never the all() tier",
+      "origin": "llm",
+      "status": "confirmed",
+      "honesty_conditions": [
+        {
+          "id": "h12",
+          "text": "the existing scope-no-leak and CRUD/dedup-idempotency suites (test_scope_no_leak.py, test_store_backends.py) pass with zero modified expectations \u2014 the change never edits an existing assertion in them",
+          "status": "confirmed",
+          "instruction": ""
+        }
+      ],
+      "hard_questions": [],
+      "links": [],
+      "instruction": ""
+    },
+    {
+      "id": "c11",
+      "kind": "boundary",
+      "text": "quality and refine stay untouched by construction: checks.py sees only Envelope lists via the Backend protocol (checks.py:123-154, zero filesystem knowledge), and refine/dataset.py uses Envelope/content_hash as in-memory primitives only (dataset.py:40-41) \u2014 no change to either package is in scope",
+      "origin": "llm",
+      "status": "confirmed",
+      "honesty_conditions": [
+        {
+          "id": "h13",
+          "text": "the shipped diff contains zero changes under data_refinery/quality/ and data_refinery/refine/",
+          "status": "confirmed",
+          "instruction": ""
+        }
+      ],
+      "hard_questions": [],
+      "links": [],
+      "instruction": ""
+    },
+    {
+      "id": "c12",
+      "kind": "boundary",
+      "text": "any new on-disk shape must not collide with the files backend's naive *.jsonl glob \u2014 all() (files.py:113-118) and migrate() (:164) sweep every *.jsonl in the base dir through Envelope.from_dict, and the fail-closed .gitignore whitelist only un-ignores literally *__public.jsonl (files.py:24-26) \u2014 so chunk/vector sidecars either use a non-jsonl shape, or ride as first-class Envelopes with a distinct type inside the existing scope files",
+      "origin": "llm",
+      "status": "confirmed",
+      "honesty_conditions": [
+        {
+          "id": "h14",
+          "text": "the change adds no new on-disk file shape at all (tier 3 closed, edges live inside neo4j) \u2014 the files backend's glob, gitignore body, and file layout are byte-identical before and after",
+          "status": "confirmed",
+          "instruction": ""
+        }
+      ],
+      "hard_questions": [],
+      "links": [],
+      "instruction": ""
+    },
+    {
+      "id": "c13",
+      "kind": "non_goal",
+      "text": "no memory semantics leak in: metadata stays an opaque uninterpreted bag (envelope.py:6-9, free dict, no schema), lifecycle/source filtering and reinforcement stay eidetic's client-side concern (recall.py:140-166 layers them on top; reinforcement is eidetic#37's own open question) \u2014 the store stays fetch-only and mechanical, no synthesis",
+      "origin": "llm",
+      "status": "confirmed",
+      "honesty_conditions": [],
+      "hard_questions": [],
+      "links": [],
+      "instruction": ""
+    },
+    {
+      "id": "c14",
+      "kind": "non_goal",
+      "text": "CI stays hermetic: tests.yml has no services block and DATA_REFINERY_LIVE is never set, so the new features are tested entirely against the injected fakes (conftest.py:49-181) \u2014 no live neo4j/mongo container becomes a test dependency; test_live_stack.py stays opt-in reachability only",
+      "origin": "llm",
+      "status": "confirmed",
+      "honesty_conditions": [],
+      "hard_questions": [],
+      "links": [],
+      "instruction": ""
+    },
+    {
+      "id": "c15",
+      "kind": "boundary",
+      "text": "tier 3 is closed, not built: record text is the atomic citable unit \u2014 a record's text is a verbatim quote/copy backup of its source (anything LLM-written is degraded from source), so no persisted chunk/embedding shape ships; the closure is documented in docs/contract.md per the issue's own 'or a documented decision' acceptance clause (q1)",
+      "origin": "user",
+      "status": "confirmed",
+      "honesty_conditions": [
+        {
+          "id": "h8",
+          "text": "docs/contract.md records the closure verbatim \u2014 record text is the atomic citable unit, a verbatim quote/copy backup of source (LLM-written text is degraded from source) \u2014 and no chunk/embedding field, sidecar, or endpoint ships anywhere in the change",
+          "status": "confirmed",
+          "instruction": ""
+        }
+      ],
+      "hard_questions": [],
+      "links": [],
+      "instruction": "write the closure as a short 'Tier 3 \u2014 closed' subsection in docs/contract.md's Contract 6 section, citing issue #20's acceptance clause; revise mongo.py's docstring disclaimer only if its wording contradicts the closure"
+    },
+    {
+      "id": "c16",
+      "kind": "requirement",
+      "text": "dangling link/supersedes targets are MERGEd as placeholder :Document nodes at upsert so the edge exists before the target arrives; a documented convention distinguishes placeholders in all()/list until re-upsert of the real envelope fills them in (q2)",
+      "origin": "user",
+      "status": "confirmed",
+      "honesty_conditions": [
+        {
+          "id": "h9",
+          "text": "a placeholder node created by edge projection never surfaces as an envelope through get/list/all (the convention marks it and readers skip it), and a later real upsert of that id converts it in place \u2014 edges intact, no duplicate node",
+          "status": "confirmed",
+          "instruction": ""
+        }
+      ],
+      "hard_questions": [],
+      "links": [],
+      "instruction": "implement placeholders as MERGE (t:Document {id}) ON CREATE SET t.placeholder=true (no content/hash/scope/type); make _node_to_envelope and all()/list skip placeholder nodes; upsert of the real id clears the flag via the existing MERGE path; document the convention in contract.md"
+    },
+    {
+      "id": "c17",
+      "kind": "requirement",
+      "text": "neighbors() ships backend-neutral: a can_serve-gated metadata-BFS over links/supersedes serves files and mongo (the get/list-shaped path), and neo4j may later swap real-edge Cypher underneath the same signature \u2014 full function on the default files backend, no capability gate, no silent partiality (q3)",
+      "origin": "user",
+      "status": "confirmed",
+      "honesty_conditions": [
+        {
+          "id": "h10",
+          "text": "on the same dataset, neighbors() returns the same node set, edge list, and truncated flag on files, mongo, and neo4j \u2014 proven by a parametrized equivalence test over the shared backend fixture",
+          "status": "confirmed",
+          "instruction": ""
+        }
+      ],
+      "hard_questions": [],
+      "links": [],
+      "instruction": "implement one shared BFS in data_refinery/store/ (not per-backend) that resolves ids via the backend's can_serve-gated get path; neo4j may later override with real-edge Cypher behind the same signature \u2014 keep the parametrized equivalence test as the guard"
+    },
+    {
+      "id": "c18",
+      "kind": "audience",
+      "text": "eidetic-cli first (the pinned consumer, importing data_refinery.store directly \u2014 backend.py:31-34); transitively embodiment's muse memory-compiler (eidetic#37's requester); and any mesh consumer of the generic store surface",
+      "origin": "llm",
+      "status": "confirmed",
+      "honesty_conditions": [
+        {
+          "id": "h15",
+          "text": "eidetic-cli#37 names exactly these tiers and embodiment's muse spec as the requester, and eidetic adopts through the pinned [store] extra \u2014 no other consumer needs changes to keep working (the surface is additive)",
+          "status": "confirmed",
+          "instruction": ""
+        }
+      ],
+      "hard_questions": [],
+      "links": [],
+      "instruction": ""
+    },
+    {
+      "id": "c19",
+      "kind": "before_state",
+      "text": "the neo4j backend is a flat KV wearing a graph costume \u2014 four fixed single-node Cypher queries, metadata an opaque JSON string, zero relationship Cypher (s2); no traversal or multi-get endpoint exists and no bound parameter exists anywhere in the store surface (s1); eidetic BFS-walks client-side over metadata ids and re-embeds full record text per query (s10)",
+      "origin": "llm",
+      "status": "confirmed",
+      "honesty_conditions": [
+        {
+          "id": "h16",
+          "text": "re-checkable claims about today: grep finds no relationship Cypher in the adapter, no neighbors symbol in the store surface, and eidetic's traverse.py client-side walk exists at its cited lines \u2014 all verified in scope entries s1/s2/s10",
+          "status": "confirmed",
+          "instruction": ""
+        }
+      ],
+      "hard_questions": [],
+      "links": [],
+      "instruction": ""
+    },
+    {
+      "id": "c20",
+      "kind": "after_state",
+      "text": "one store.neighbors() call returns a scope-safe bounded neighborhood \u2014 envelopes with depth/via, an edge list, and an honest truncated flag \u2014 on any backend; neo4j additionally carries real LINKS_TO/SUPERSEDES relationships reconciled at every upsert; tier 3 is closed by the documented 'record text is the atomic citable unit' decision; eidetic reaches full bundle tiers by swapping _traverse for a passthrough and bumping its pin past 0.6",
+      "origin": "llm",
+      "status": "confirmed",
+      "honesty_conditions": [
+        {
+          "id": "h17",
+          "text": "end-to-end demo works on a fresh store: put envelopes with links/supersedes on each backend, call store.neighbors(), receive nodes+edges+truncated; on neo4j the relationships are visible in the graph; contract.md carries the tier-3 closure",
+          "status": "confirmed",
+          "instruction": ""
+        }
+      ],
+      "hard_questions": [],
+      "links": [],
+      "instruction": ""
+    },
+    {
+      "id": "c21",
+      "kind": "why_it_matters",
+      "text": "the storage mechanics land on the side of the boundary that owns node labels and file formats (the #8 settlement: consumers never construct storage paths or Cypher) \u2014 eidetic gets full tiers without hand-rolling graph knowledge against data-refinery internals, and every other consumer inherits the same traversal for free",
+      "origin": "llm",
+      "status": "confirmed",
+      "honesty_conditions": [
+        {
+          "id": "h18",
+          "text": "the #8 boundary settlement stays intact: after adoption, eidetic's repo contains no Cypher, no store-path construction, and no data-refinery file-format knowledge \u2014 only data_refinery.store call sites",
+          "status": "confirmed",
+          "instruction": ""
+        }
+      ],
+      "hard_questions": [],
+      "links": [],
+      "instruction": ""
+    },
+    {
+      "id": "c22",
+      "kind": "success_signal",
+      "text": "eidetic replaces its client-side discover() walk with the store call and its bundle e2e suite still passes unchanged \u2014 including the planted-private-link leak test; on data-refinery's side the parametrized no-leak suite covers neighbors across files/mongo/neo4j and teken cli doctor --strict stays green",
+      "origin": "llm",
+      "status": "confirmed",
+      "honesty_conditions": [
+        {
+          "id": "h19",
+          "text": "measurable at two merge points: data-refinery's PR lands with the parametrized neighbors no-leak tests + teken gate green; eidetic's follow-up PR lands with its bundle e2e suite (incl. the planted-private-link test) green over the passthrough",
+          "status": "confirmed",
+          "instruction": ""
+        }
+      ],
+      "hard_questions": [],
+      "links": [],
+      "instruction": ""
+    },
+    {
+      "id": "c23",
+      "kind": "requirement",
+      "text": "neighbors() lands as a module-level store function dispatching outside the 5-method Backend Protocol (the migrate placement precedent, minus its gate): the shared metadata-BFS serves every backend, so the only error path is missing-optional-driver exit 2 for mongo/neo4j (neo4j.py:208-215) \u2014 supersedes c4's migrate-style exit-1 capability gate, obsoleted by the q3 decision (c17)",
+      "origin": "llm",
+      "status": "confirmed",
+      "honesty_conditions": [
+        {
+          "id": "h11",
+          "text": "calling neighbors(backend='files'|'mongo'|'neo4j') all succeed on a populated store; the only raised error is CliError code 2 when the optional driver is absent \u2014 no exit-1 unsupported-backend path exists for this verb",
+          "status": "confirmed",
+          "instruction": ""
+        }
+      ],
+      "hard_questions": [],
+      "links": [],
+      "instruction": "place neighbors() beside migrate() (module-level in data_refinery/store/, exported via __all__); driver absence surfaces naturally through get_backend's build path as CliError code 2 \u2014 add no verb-level backend gate"
+    },
+    {
+      "id": "c24",
+      "kind": "requirement",
+      "text": "edges appear in a neighbors() result only between two served nodes: an edge to a scope-rejected target and an edge to a nonexistent target produce identical output (no edge, no marker) \u2014 otherwise the edge list becomes a side-channel confirming a private record exists; also matches eidetic's silent dangling-skip and makes the cross-backend equivalence test (h10) achievable",
+      "origin": "llm",
+      "status": "confirmed",
+      "honesty_conditions": [
+        {
+          "id": "h20",
+          "text": "tests on all three backends assert: a served node linking to a private record and a served node linking to a nonexistent id produce byte-identical neighbors() output \u2014 no edge, no marker, no count difference",
+          "status": "confirmed",
+          "instruction": ""
+        }
+      ],
+      "hard_questions": [],
+      "links": [],
+      "instruction": ""
+    },
+    {
+      "id": "c25",
+      "kind": "requirement",
+      "text": "seed ids pass can_serve exactly like discovered nodes: neighbors(seeds=[private_id], scope=public) serves nothing from that seed and does not expand it \u2014 indistinguishable from a nonexistent seed; entry is hop zero, not an exemption",
+      "origin": "llm",
+      "status": "confirmed",
+      "honesty_conditions": [
+        {
+          "id": "h21",
+          "text": "neighbors(seeds=[private_id], scope=public) returns empty nodes and edges with truncated=false \u2014 byte-identical to neighbors(seeds=['no-such-id'], scope=public)",
+          "status": "confirmed",
+          "instruction": ""
+        }
+      ],
+      "hard_questions": [],
+      "links": [],
+      "instruction": ""
+    },
+    {
+      "id": "c26",
+      "kind": "requirement",
+      "text": "edge reconciliation is transactional: the stale-edge delete + new-edge MERGE execute as one Cypher statement (or one explicit transaction), so a crashed or concurrently-raced upsert leaves either the old or the new edge set, never a mix \u2014 today's upsert is already three separate _run() calls (neo4j.py:136-173), and edges must not add a fourth partial-failure seam",
+      "origin": "llm",
+      "status": "confirmed",
+      "honesty_conditions": [
+        {
+          "id": "h22",
+          "text": "a fault injected between the node write and the edge reconcile (via the fake session) never leaves a half-reconciled edge set observable \u2014 the graph shows either the pre-upsert or the post-upsert edges",
+          "status": "confirmed",
+          "instruction": ""
+        }
+      ],
+      "hard_questions": [],
+      "links": [],
+      "instruction": ""
+    },
+    {
+      "id": "c27",
+      "kind": "requirement",
+      "text": "placeholder conversion preserves insert-dedup: upsert onto an existing node skips _DEDUP_BY_HASH by design (neo4j.py:120-126, :153-162), so a real envelope arriving at a placeholder id must still run the {hash,scope} dedup as an insert \u2014 without this, put A(hash H), put B(links=[X]), put X(hash H) leaves two nodes with the same hash in the same scope, silently breaking the dedup invariant c10 promises unchanged",
+      "origin": "llm",
+      "status": "confirmed",
+      "honesty_conditions": [
+        {
+          "id": "h23",
+          "text": "put A(hash H, scope S); put B(links=[X]); put X(hash H, scope S) leaves exactly one node with hash H in scope S \u2014 behavior identical across files, mongo, and neo4j (the parametrized dedup test gains this placeholder case)",
+          "status": "confirmed",
+          "instruction": ""
+        }
+      ],
+      "hard_questions": [],
+      "links": [],
+      "instruction": ""
+    },
+    {
+      "id": "c28",
+      "kind": "boundary",
+      "text": "metadata stays the single source of truth for graph structure; neo4j edges are a derived, rebuildable projection \u2014 recovery from any edge-projection bug is: drop all LINKS_TO/SUPERSEDES relationships, re-upsert (or re-project) from metadata, and the graph is restored; no data lives only in edges",
+      "origin": "llm",
+      "status": "confirmed",
+      "honesty_conditions": [
+        {
+          "id": "h24",
+          "text": "a rebuild test proves derivability: drop every LINKS_TO/SUPERSEDES relationship, re-upsert all envelopes from their stored metadata, and the edge set is identical to before the drop",
+          "status": "confirmed",
+          "instruction": ""
+        }
+      ],
+      "hard_questions": [],
+      "links": [],
+      "instruction": ""
+    },
+    {
+      "id": "c29",
+      "kind": "requirement",
+      "text": "the CLI verb validates caller-stated bounds \u2014 negative --depth/--max-nodes exit 1 with a hint (mirroring eidetic's _validate_bounds, recall.py:105-118) \u2014 and docs/contract.md documents the defaults so the caller-stated-budget contract is pinned, not implied",
+      "origin": "llm",
+      "status": "confirmed",
+      "honesty_conditions": [
+        {
+          "id": "h25",
+          "text": "store neighbors --depth -1 (and --max-nodes -1) exits 1 with a hint in both --json and text modes; contract.md's Contract 6 section states the default bounds",
+          "status": "confirmed",
+          "instruction": ""
+        }
+      ],
+      "hard_questions": [],
+      "links": [],
+      "instruction": ""
+    },
+    {
+      "id": "c30",
+      "kind": "assumption",
+      "text": "the shared BFS is cycle-safe: links are arbitrary caller ids so self-links and cycles are normal data, and a visited-set guarantees termination with each node returned exactly once \u2014 eidetic's discover() already behaves this way and the equivalence test would catch a divergence",
+      "origin": "llm",
+      "status": "confirmed",
+      "honesty_conditions": [
+        {
+          "id": "h26",
+          "text": "a store containing a self-link and a two-node cycle terminates within bounds and returns each node exactly once, on all three backends",
+          "status": "confirmed",
+          "instruction": ""
+        }
+      ],
+      "hard_questions": [],
+      "links": [],
+      "instruction": ""
+    }
+  ],
+  "open_vagueness": [
+    {
+      "id": "v1",
+      "text": "neo4j:5-community is minor-unpinned with only apoc (docker-compose.yml:36-45) \u2014 native vector indexes need >=5.13 and GDS is absent; mongo:8.0 self-hosted has no vector search, so persisted embeddings would be opaque blobs (pre-parked in docs/specs 2026-06-20:64/74). Only binds if tier 3 takes the vector-index route; a compose change auto-republishes the stack image (publish-stack.yml compose-diff gate) and a tag-scheme change is a contract major bump (contract.md:456).",
+      "kind": "unknown_nonblocking",
+      "claim_id": null,
+      "resolved": false,
+      "resolution": "",
+      "resolution_claim_id": null
+    },
+    {
+      "id": "v2",
+      "text": "neo4j edge backfill for stores populated before this version: neighbors() v1 reads the metadata-BFS on every backend, so traversal needs no backfill \u2014 edges materialize per-record on re-upsert; a backfill/re-project helper becomes relevant only when neo4j swaps real-edge Cypher in for reads (the c17 later-swap)",
+      "kind": "follow_up",
+      "claim_id": null,
+      "resolved": false,
+      "resolution": "",
+      "resolution_claim_id": null
+    },
+    {
+      "id": "v3",
+      "text": "files-BFS per-hop cost: resolving each hop through the scope-filtered get path re-scans every scope file per lookup (files.py:280-286), O(store) per node \u2014 acceptable at current store sizes; batching/multi-get (which the issue notes is absent) is the obvious optimization, to be routed as a plan-side efficiency risk once the plan exists",
+      "kind": "unknown_nonblocking",
+      "claim_id": null,
+      "resolved": false,
+      "resolution": "",
+      "resolution_claim_id": null
+    }
+  ],
+  "scope_entries": [
+    {
+      "id": "s1",
+      "surface": "data_refinery/store/__init__.py + store/backend.py",
+      "finding": "public API is put/get/list/migrate/get_backend only (__init__.py:31-86); the Backend Protocol is exactly five methods, upsert/get/list/all/delete (backend.py:33-44), with no traversal and no bound/limit parameter anywhere in the store surface \u2014 depth/max_nodes are net-new shapes; migrate.py:63-71 is the function-level capability-gate precedent that keeps the Protocol uniform",
+      "seeds": [
+        "c4"
+      ]
+    },
+    {
+      "id": "s2",
+      "surface": "data_refinery/store/backends/neo4j.py",
+      "finding": "flat KV wearing a graph costume, confirmed: four fixed single-node Cypher constants (:41-92), metadata written as an opaque JSON string (:170), zero relationship Cypher anywhere; the issue-18 label projection shows the validate-before-interpolate double-gate (:49-64, :135-151); get/list can_serve per row (:176-189), all() unfiltered (:191-192), delete is DETACH DELETE (:194-198)",
+      "seeds": [
+        "c2",
+        "c3"
+      ]
+    },
+    {
+      "id": "s3",
+      "surface": "data_refinery/store/envelope.py",
+      "finding": "metadata is a free dict with zero structural validation (a non-dict is silently coerced to {}, :102-103) and the docstring pins 'no memory semantics' (:6-9); only type (:43-66) and, in from_dict, visibility are validated \u2014 so links/supersedes shape-checking would be net-new, and dangling/cross-scope ids are unvalidated at ingest by design",
+      "seeds": [
+        "c2",
+        "c13"
+      ]
+    },
+    {
+      "id": "s4",
+      "surface": "data_refinery/store/backends/files.py",
+      "finding": "one JSONL per scope (<name>__<visibility>.jsonl) under DR_DATA_DIR; list/get route through _visible which applies can_serve per record across ALL scope files (:280-286) \u2014 the exact per-node gate a traversal degrade reuses; all() and migrate() glob *.jsonl naively (:113-118, :164) and the fail-closed .gitignore whitelist only un-ignores *__public.jsonl (:24-26), constraining any sidecar shape",
+      "seeds": [
+        "c5",
+        "c12"
+      ]
+    },
+    {
+      "id": "s5",
+      "surface": "data_refinery/store/backends/mongo.py",
+      "finding": "single flat 'envelopes' collection, document = Envelope.to_dict() + _id, metadata as native nested BSON (unlike neo4j's string), no explicit indexes; get/list apply can_serve per document (:101-114) \u2014 the same per-node gate; docstring explicitly disclaims embeddings and memory fields (:9-11), the current-state text tier 3 would revise",
+      "seeds": [
+        "c5"
+      ]
+    },
+    {
+      "id": "s6",
+      "surface": "data_refinery/quality/checks.py + data_refinery/refine/dataset.py",
+      "finding": "quality verbs see only Envelope lists via the Backend protocol \u2014 dedup calls backend.all() and backend.delete (checks.py:123-141), integrity/freshness take materialized lists (:147-216), zero filesystem knowledge; refine imports only Envelope/content_hash as in-memory primitives (dataset.py:40-41) \u2014 both packages untouched unless a sidecar leaks into all()",
+      "seeds": [
+        "c11"
+      ]
+    },
+    {
+      "id": "s7",
+      "surface": "cli/_commands/store.py + explain/catalog.py + learn.py + overview.py + README.md",
+      "finding": "every prior store verb touched the same six surfaces \u2014 register() (store.py:229-274), catalog ENTRIES (catalog.py:342-373), learn _TEXT (learn.py:14-57), overview _VERBS (overview.py:27-37), README table (:73-89), contract doc; store migrate (store.py:138-160) is the thin argv-to-library shim template, and no callable-across-argv issue arises since neighbors takes only scalars/id lists",
+      "seeds": [
+        "c7"
+      ]
+    },
+    {
+      "id": "s8",
+      "surface": "docs/contract.md",
+      "finding": "contract version 5; pinned JSON shapes for put/get/list/migrate (:68-105); the documented capability gate is exit 1 for unsupported-backend vs exit 2 for missing driver; versioning table (:449-459): new verb = minor, tag-scheme change = major; convention suggests a Wave 5 (verb) and/or Contract 6 (shape) section mirroring Contract 5's structure",
+      "seeds": [
+        "c7",
+        "c10"
+      ]
+    },
+    {
+      "id": "s9",
+      "surface": "docker-compose.yml + docs/stack-image.md + .github/workflows/publish-stack.yml",
+      "finding": "stack pins neo4j:5-community (minor-unpinned, apoc only \u2014 no GDS) and mongo:8.0 with no vector config; publish-stack.yml republishes the GHCR stack image on any docker-compose.yml change since the previous tag (compose-diff gate, :70-84) \u2014 so a plugin/tag change for tier 3 auto-republishes; only binds if tier 3 goes the vector-index route",
+      "seeds": []
+    },
+    {
+      "id": "s10",
+      "surface": "eidetic-cli (consumer: traverse.py, recall.py, memory/backend.py, record.py, pyproject)",
+      "finding": "v1 client-side bundle already shipped: BFS over exactly links (list, record.py:48) + supersedes (single id, :53) with --depth default 1 / --max-nodes default 20 (seeds exempt), per-hop can_serve predicate with rejected nodes as dead ends (recall.py:140-166, traverse.py:96-174), truncated = genuinely-admissible-cut (traverse.py:123-145); links/supersedes ride as top-level metadata keys (backend.py:264-311); imports data_refinery.store directly, pin >=0.6,<0.7 (pyproject:24); no chunking, no persisted embeddings anywhere \u2014 embeds fresh per query (scoring.py:354-365)",
+      "seeds": [
+        "c6",
+        "c9"
+      ]
+    },
+    {
+      "id": "s11",
+      "surface": "tests/ + .github/workflows/tests.yml",
+      "finding": "all backend tests are offline via injected fakes \u2014 the recorded-Cypher _FakeNeo4jSession asserts queries against the adapter's own constants (conftest.py:99-170) so new edge Cypher must extend it; test_scope_no_leak.py is a parametrized files/mongo/neo4j suite neighbors must join; test_no_optional_top_import.py AST-walks for lazy imports; migrate's gate is tested at lib + CLI in both output modes (test_store_migrate.py:403-408,:469-477); CI is hermetic single-python 3.12, no new Sonar/coverage config needed",
+      "seeds": [
+        "c8",
+        "c14"
+      ]
+    },
+    {
+      "id": "s12",
+      "surface": "grep links|supersedes|embed|vector|chunk across data_refinery/",
+      "finding": "zero matches for links/supersedes anywhere in the package; embed/vector/chunk exist only as negations ('no embeddings' mongo.py:9-10) or future markers ('mongo (vectors) and neo4j (graph) are a later granularity', migrate.py:12) \u2014 all three asks are greenfield here, extending nothing partial",
+      "seeds": [
+        "c2"
+      ]
+    },
+    {
+      "id": "s13",
+      "surface": "challenge pass / security lens: neighbors() output as a side-channel (edge list + seed handling)",
+      "finding": "the served envelope's own metadata already exposes raw link ids, so the leakable bit is existence-confirmation, not the id \u2014 private and nonexistent targets must be indistinguishable in output; seeds are hop zero and get no exemption",
+      "seeds": [
+        "c24",
+        "c25"
+      ]
+    },
+    {
+      "id": "s14",
+      "surface": "challenge pass / concurrency lens: neo4j upsert write path (neo4j.py:119-174)",
+      "finding": "upsert is already three separate _run() calls with no transaction; adding edge reconcile as further statements creates a partial-failure seam a crash or concurrent writer can expose \u2014 reconciliation must be atomic",
+      "seeds": [
+        "c26"
+      ]
+    },
+    {
+      "id": "s15",
+      "surface": "challenge pass / adjacent-systems lens: placeholder convention x the existing-id upsert branch (neo4j.py:120-126, :136-162)",
+      "finding": "the existing-id branch skips _DEDUP_BY_HASH by design, so a placeholder makes the real envelope's arrival look like a replace and silently defeats {hash,scope} dedup \u2014 placeholder conversion must dedup as an insert",
+      "seeds": [
+        "c27"
+      ]
+    },
+    {
+      "id": "s16",
+      "surface": "challenge pass / reversibility lens: edges as derived state",
+      "finding": "links/supersedes in metadata remain authoritative; edges are a pure projection, so the recovery path from any projection bug is drop-and-reproject \u2014 worth pinning as a boundary so no future change stores graph-only data in edges",
+      "seeds": [
+        "c28"
+      ]
+    },
+    {
+      "id": "s17",
+      "surface": "challenge pass / operations lens: CLI bound validation + defaults",
+      "finding": "the spec stated caller-passed bounds but neither validation nor defaults; eidetic validates negatives (recall.py:105-118) and the contract should pin defaults",
+      "seeds": [
+        "c29"
+      ]
+    },
+    {
+      "id": "s18",
+      "surface": "challenge pass / failure-mode lens: cycles, self-links, malformed metadata in the shared BFS",
+      "finding": "links are arbitrary caller ids \u2014 self-links, cycles, and non-list/non-str shapes are normal inputs; upsert-side tolerance was already specced (c2 instruction), BFS-side cycle-safety was assumed but unstated",
+      "seeds": [
+        "c30"
+      ]
+    },
+    {
+      "id": "s19",
+      "surface": "challenge pass / lifecycle lens: pre-populated stores (eidetic committed .eidetic/memory + home-dir stores)",
+      "finding": "records upserted before this version have no projected edges; because neighbors() v1 is metadata-BFS everywhere, traversal works on day one with zero backfill \u2014 backfill parked as follow_up for the real-edge-read swap",
+      "seeds": []
+    },
+    {
+      "id": "s20",
+      "surface": "challenge pass / observability lens: seeing and undoing a bad projection",
+      "finding": "no new observability surface needed: the edge set is fully derivable from metadata (c28), stack logs stay docker-side, and the rebuild test doubles as the recovery drill; residual perf uncertainty on the files-BFS hop cost parked nonblocking",
+      "seeds": []
+    }
+  ]
+}
