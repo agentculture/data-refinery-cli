@@ -211,6 +211,21 @@ def _edge_targets(metadata: Any) -> dict[str, list[str]]:
     return {_REL_LINKS_TO: links, _REL_SUPERSEDES: supersedes}
 
 
+def _tx_run(tx: Any, query: str, params: dict) -> list:
+    """Run *query* in the explicit write transaction *tx*, forcing consumption.
+
+    Mirrors :meth:`Neo4jBackend._run`'s ``list(session.run(...))`` convention for
+    the autocommit path: every ``tx.run(...)`` call site in this module goes
+    through here, so the driver's ``Result`` — whether or not the statement
+    returns records — is always fully materialized before the next statement
+    runs. Uniform materialization (rather than ``.consume()`` for write-only
+    statements) keeps every call site identical and matches the established
+    non-transactional convention, so there is nothing to remember about which
+    helper a given query needs.
+    """
+    return list(tx.run(query, params))
+
+
 def _is_placeholder(node: Any) -> bool:
     """True for a stub node MERGEd by edge projection for a missing target.
 
@@ -300,7 +315,7 @@ class Neo4jBackend:
         targets: dict[str, list[str]],
     ) -> None:
         """The upsert's statements, all inside the caller's write transaction."""
-        rows = list(tx.run(_MATCH_ONE, {"id": envelope.id}))
+        rows = _tx_run(tx, _MATCH_ONE, {"id": envelope.id})
         node = rows[0]["d"] if rows else None
         node_existed = node is not None
         if node is not None and _is_placeholder(node):
@@ -332,7 +347,8 @@ class Neo4jBackend:
             # New id (or a placeholder being filled in): dedup by content hash
             # within the scope before creating. A placeholder carries no
             # hash/scope properties, so it never matches this pattern itself.
-            tx.run(
+            _tx_run(
+                tx,
                 _DEDUP_BY_HASH,
                 {
                     "hash": envelope.hash,
@@ -340,7 +356,8 @@ class Neo4jBackend:
                     "scope_visibility": envelope.scope.visibility,
                 },
             )
-        tx.run(
+        _tx_run(
+            tx,
             _upsert_query(new_label, old_label),
             {
                 "id": envelope.id,
@@ -381,9 +398,9 @@ class Neo4jBackend:
                 # merge there is nothing to prune either — skip both round trips
                 # (the common edge-less case pays nothing for the projection).
                 continue
-            tx.run(prune, {"id": id_, "targets": ids})
+            _tx_run(tx, prune, {"id": id_, "targets": ids})
             if ids:
-                tx.run(merge, {"id": id_, "targets": ids})
+                _tx_run(tx, merge, {"id": id_, "targets": ids})
 
     def get(self, id: str, scope: Scope) -> Envelope | None:
         rows = self._run(_MATCH_ONE, {"id": id})
