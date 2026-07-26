@@ -543,8 +543,9 @@ def test_neo4j_retry_after_a_fault_lands_the_new_edge_set(neo4j_backend) -> None
     _seed_targets(neo4j_backend)
     neo4j_backend.upsert(_linked("d", links=["a", "b"]))
     driver.fail_on = lambda query: query == _MERGE_LINKS_TO
+    env = _linked("d", links=["c"])
     with pytest.raises(CliError):
-        neo4j_backend.upsert(_linked("d", links=["c"]))
+        neo4j_backend.upsert(env)
     driver.fail_on = None
     neo4j_backend.upsert(_linked("d", links=["c"]))
     assert driver.edges() == {("d", "LINKS_TO", "c")}
