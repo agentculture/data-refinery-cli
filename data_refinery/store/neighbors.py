@@ -156,6 +156,108 @@ def _normalize_seeds(seed_ids: Iterable[str] | str) -> list[str]:
     return out
 
 
+@dataclass
+class _WalkState:
+    """Mutable bookkeeping threaded through one BFS walk.
+
+    Bundles the accumulators that would otherwise be six parallel arguments to
+    every helper — the walk's ``backend``/``scope`` (read-only for the walk) plus
+    the growing result (``nodes``/``edges``), the membership sets that enforce
+    the no-leak invariant (``served``/``unservable``), and the budget state
+    (``truncated``/``discovered``). One instance lives for the whole walk; helpers
+    mutate it in place instead of returning a tuple of updated collections.
+    """
+
+    backend: Backend
+    scope: Scope
+    max_nodes: int
+    nodes: list[NeighborNode]
+    edges: list[NeighborEdge]
+    seen_edges: set[tuple[str, str, str]]
+    served: set[str]  # ids already returned in `nodes` (the visited set)
+    unservable: set[str]  # resolved to nothing (missing OR scope-rejected)
+    truncated: bool = False
+    discovered: int = 0  # nodes found by walking; seeds are exempt from max_nodes
+
+    def add_edge(self, src: str, rel: str, dst: str) -> None:
+        """Append ``(src, rel, dst)`` once — a repeated link id is one edge.
+
+        Matches what an edge-projecting backend would hold (a ``MERGE`` collapses
+        a duplicated link id into a single relationship), so the cross-backend
+        equivalence guarantee survives a later real-edge implementation.
+        """
+        key = (src, rel, dst)
+        if key not in self.seen_edges:
+            self.seen_edges.add(key)
+            self.edges.append(NeighborEdge(src, rel, dst))
+
+
+def _seed_frontier(state: _WalkState, seed_ids: Iterable[str] | str) -> list[NeighborNode]:
+    """Resolve hop zero and return the initial frontier.
+
+    A seed the scope cannot serve is dropped exactly like a discovered node
+    would be — and is therefore never expanded. Seeds are exempt from
+    ``max_nodes`` (that budget only counts nodes found by walking).
+    """
+    frontier: list[NeighborNode] = []
+    for seed in _normalize_seeds(seed_ids):  # already unique, so no re-check here
+        envelope = state.backend.get(seed, state.scope)
+        if envelope is None:
+            state.unservable.add(seed)
+            continue
+        node = NeighborNode(envelope, 0, None)
+        state.served.add(seed)
+        state.nodes.append(node)
+        frontier.append(node)
+    return frontier
+
+
+def _expand(state: _WalkState, node: NeighborNode, hop: int) -> list[NeighborNode]:
+    """Resolve one frontier node's out-edges, mutating *state* as it goes.
+
+    Returns the newly-discovered nodes reached from *node* (its contribution to
+    the next frontier). Each target is one of four things, checked in the order
+    that keeps the no-leak and honest-``truncated`` invariants intact:
+
+    - already served (a cycle, self-link, diamond, or seed): report the edge,
+      never re-add the node;
+    - a known dead end: skip silently, no edge;
+    - budget already spent (``truncated`` already set): skip without resolving —
+      an over-budget target yields no node, hence no edge either;
+    - otherwise resolve it through the scope-filtered ``backend.get`` and either
+      record it as a new dead end, flip ``truncated`` (resolved and servable but
+      over budget), or admit it as a new node plus edge.
+    """
+    src = node.envelope.id
+    discovered_here: list[NeighborNode] = []
+    for rel, dst in _out_edges(node.envelope):
+        if dst in state.served:
+            state.add_edge(src, rel, dst)
+            continue
+        if dst in state.unservable:
+            continue  # dead end, indistinguishable from a missing id
+        if state.truncated:
+            continue
+        target = state.backend.get(dst, state.scope)
+        if target is None:
+            # Missing or scope-rejected — a dead end. Deliberately NOT a
+            # truncation: nothing admissible was withheld.
+            state.unservable.add(dst)
+            continue
+        if state.discovered >= state.max_nodes:
+            # Resolved and servable, i.e. genuinely admissible material
+            # actually cut. This is the only thing that sets the flag.
+            state.truncated = True
+            continue
+        found = NeighborNode(target, hop + 1, rel)
+        state.served.add(dst)
+        state.discovered += 1
+        state.nodes.append(found)
+        discovered_here.append(found)
+        state.add_edge(src, rel, dst)
+    return discovered_here
+
+
 def _bfs(
     backend: Backend,
     seed_ids: Iterable[str] | str,
@@ -177,62 +279,25 @@ def _bfs(
     depth = max(0, depth)
     max_nodes = max(0, max_nodes)
 
-    nodes: list[NeighborNode] = []
-    edges: list[NeighborEdge] = []
-    seen_edges: set[tuple[str, str, str]] = set()
-    served: set[str] = set()  # ids already returned in `nodes` (the visited set)
-    unservable: set[str] = set()  # resolved to nothing (missing OR scope-rejected)
-    truncated = False
-    discovered = 0  # nodes found by walking; seeds are exempt from max_nodes
+    state = _WalkState(
+        backend=backend,
+        scope=scope,
+        max_nodes=max_nodes,
+        nodes=[],
+        edges=[],
+        seen_edges=set(),
+        served=set(),
+        unservable=set(),
+    )
 
-    # Hop zero. A seed the scope cannot serve is dropped exactly like a discovered
-    # node would be — and is therefore never expanded.
-    frontier: list[NeighborNode] = []
-    for seed in _normalize_seeds(seed_ids):  # already unique, so no re-check here
-        envelope = backend.get(seed, scope)
-        if envelope is None:
-            unservable.add(seed)
-            continue
-        node = NeighborNode(envelope, 0, None)
-        served.add(seed)
-        nodes.append(node)
-        frontier.append(node)
+    # Hop zero.
+    frontier = _seed_frontier(state, seed_ids)
 
     hop = 0
     while frontier and hop < depth:
         next_frontier: list[NeighborNode] = []
         for node in frontier:
-            src = node.envelope.id
-            for rel, dst in _out_edges(node.envelope):
-                if dst in served:
-                    # Already returned (a cycle, a self-link, a diamond, or a
-                    # seed): report the edge, but never re-add the node.
-                    _add_edge(edges, seen_edges, src, rel, dst)
-                    continue
-                if dst in unservable:
-                    continue  # dead end, indistinguishable from a missing id
-                if truncated:
-                    # The budget is already spent and the flag already set, so
-                    # resolving further targets cannot change the output: an
-                    # over-budget target yields no node, hence no edge either.
-                    continue
-                target = backend.get(dst, scope)
-                if target is None:
-                    # Missing or scope-rejected — a dead end. Deliberately NOT a
-                    # truncation: nothing admissible was withheld.
-                    unservable.add(dst)
-                    continue
-                if discovered >= max_nodes:
-                    # Resolved and servable, i.e. genuinely admissible material
-                    # actually cut. This is the only thing that sets the flag.
-                    truncated = True
-                    continue
-                found = NeighborNode(target, hop + 1, rel)
-                served.add(dst)
-                discovered += 1
-                nodes.append(found)
-                next_frontier.append(found)
-                _add_edge(edges, seen_edges, src, rel, dst)
+            next_frontier.extend(_expand(state, node, hop))
         frontier = next_frontier
         hop += 1
 
@@ -240,10 +305,12 @@ def _bfs(
     # horizon (or is empty when the walk simply ran out), so resolve-and-test what
     # lies one edge beyond them. `depth == 0` is the documented exception: no walk
     # was requested, so nothing was cut.
-    if not truncated and depth > 0:
-        truncated = _has_admissible_beyond(backend, frontier, scope, served, unservable)
+    if not state.truncated and depth > 0:
+        state.truncated = _has_admissible_beyond(
+            backend, frontier, scope, state.served, state.unservable
+        )
 
-    return NeighborsResult(nodes=nodes, edges=edges, truncated=truncated)
+    return NeighborsResult(nodes=state.nodes, edges=state.edges, truncated=state.truncated)
 
 
 def _has_admissible_beyond(
@@ -271,25 +338,6 @@ def _has_admissible_beyond(
                 continue
             return True
     return False
-
-
-def _add_edge(
-    edges: list[NeighborEdge],
-    seen: set[tuple[str, str, str]],
-    src: str,
-    rel: str,
-    dst: str,
-) -> None:
-    """Append ``(src, rel, dst)`` once — a repeated link id is one edge.
-
-    Matches what an edge-projecting backend would hold (a ``MERGE`` collapses a
-    duplicated link id into a single relationship), so the cross-backend
-    equivalence guarantee survives a later real-edge implementation.
-    """
-    key = (src, rel, dst)
-    if key not in seen:
-        seen.add(key)
-        edges.append(NeighborEdge(src, rel, dst))
 
 
 def neighbors(
