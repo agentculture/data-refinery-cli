@@ -162,8 +162,13 @@ def cmd_store_migrate(args: argparse.Namespace) -> int:
     return 0
 
 
-def cmd_store_neighbors(args: argparse.Namespace) -> int:
+def cmd_store_neighbors(args: argparse.Namespace) -> None:
     """Bounded, scope-filtered graph traversal from one or more seed ids.
+
+    Returns ``None`` rather than ``0``: every failure path here raises
+    :class:`CliError`, so a return value could only ever be the one success
+    code, and the dispatcher already maps ``None`` to exit 0. The older
+    handlers still ``return 0`` — see the repo-wide cleanup issue.
 
     A thin argv-to-library shim over :func:`data_refinery.store.neighbors` — no
     callable crosses argv here (unlike ``store migrate``): every argument is a
@@ -195,7 +200,7 @@ def cmd_store_neighbors(args: argparse.Namespace) -> int:
     )
     if json_mode:
         emit_result(result.to_dict(), json_mode=True)
-        return 0
+        return
 
     lines = ["nodes:"]
     if not result.nodes:
@@ -212,7 +217,6 @@ def cmd_store_neighbors(args: argparse.Namespace) -> int:
         lines.append("(none)")
     lines.append(f"truncated: {result.truncated}")
     emit_result("\n".join(lines), json_mode=False)
-    return 0
 
 
 def _store_overview(args: argparse.Namespace) -> int:
