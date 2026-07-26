@@ -27,15 +27,22 @@ Three properties are load-bearing, in order of how badly a regression hurts:
    metadata already exposes its raw link ids; the leakable bit is
    existence-confirmation, not the id.)
 3. **``truncated`` is honest.** It means *genuinely admissible material was
-   actually cut* — set only after resolving a target and finding it servable but
-   over budget. A dangling or scope-rejected target never flips it, or the flag
-   would itself become the side channel.
+   actually cut* — by **either** bound, and set only after resolving the target
+   beyond the cut and finding it servable. A dangling or scope-rejected target
+   never flips it, or the flag would itself become the side channel.
 
-Bounds split by role: ``depth`` is the caller's stated **horizon** (asking for
-one hop means material two hops out was never requested, so it was not "cut" —
-hence ``depth=0`` returns the seeds with ``truncated=False``), while
-``max_nodes`` is a **budget** over *discovered* nodes that can cut material the
-caller did ask for (seeds never count against it).
+Both bounds report their cut. ``max_nodes`` is a budget over *discovered* nodes
+(seeds never count against it): exhausting it while a resolved, servable target
+waits sets the flag. ``depth`` bounds hop distance, and when the walk stops at
+that horizon every unvisited out-edge of the final frontier is resolved and
+admission-tested — the same resolve-and-test discipline — so a horizon that
+stopped short of real material says so instead of cutting silently.
+
+The one documented exception is ``depth=0``, which returns the seeds with
+``truncated=False`` even when admissible neighbours exist. The asymmetry is
+deliberate, not an oversight: depth 0 requests *no walk at all*, so nothing was
+cut, whereas any depth >= 1 is a walk that a bound cut short. It also matches the
+consumer, which short-circuits before traversing at all when asked for zero hops.
 """
 
 from __future__ import annotations
@@ -229,7 +236,41 @@ def _bfs(
         frontier = next_frontier
         hop += 1
 
+    # The depth horizon reports its cut too. `frontier` now holds the nodes at the
+    # horizon (or is empty when the walk simply ran out), so resolve-and-test what
+    # lies one edge beyond them. `depth == 0` is the documented exception: no walk
+    # was requested, so nothing was cut.
+    if not truncated and depth > 0:
+        truncated = _has_admissible_beyond(backend, frontier, scope, served, unservable)
+
     return NeighborsResult(nodes=nodes, edges=edges, truncated=truncated)
+
+
+def _has_admissible_beyond(
+    backend: Backend,
+    frontier: list[NeighborNode],
+    scope: Scope,
+    served: set[str],
+    unservable: set[str],
+) -> bool:
+    """Whether the horizon stopped the walk short of material genuinely there.
+
+    Each unvisited out-edge of the final frontier is **resolved and
+    admission-tested**, never merely counted: a dangling id, or one the scope
+    cannot serve, was never visible material, so cutting before it cuts nothing —
+    and a ``truncated`` that flipped on it would announce that a private record
+    exists. Short-circuits on the first admissible target; memoises the dead ends
+    it resolves, so a shared unservable target is fetched once.
+    """
+    for node in frontier:
+        for _rel, dst in _out_edges(node.envelope):
+            if dst in served or dst in unservable:
+                continue  # already returned, or a known dead end
+            if backend.get(dst, scope) is None:
+                unservable.add(dst)
+                continue
+            return True
+    return False
 
 
 def _add_edge(
@@ -267,6 +308,11 @@ def neighbors(
     exempt from the budget). Every hop — seeds included — is resolved through the
     backend's scope-filtered read, so a node the scope cannot serve is a dead end
     that is neither returned nor traversed through, and no edge to it appears.
+
+    ``truncated`` says either bound cut material that was genuinely admissible —
+    resolved and found servable — so a dangling or scope-rejected target never
+    sets it. ``depth=0`` (no walk requested) is the one documented exception: it
+    returns the seeds with ``truncated=False`` regardless.
 
     Works on every backend (``files`` is dependency-free and needs nothing);
     there is **no** unsupported-backend gate. The only failure path is the

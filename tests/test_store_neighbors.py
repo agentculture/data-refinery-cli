@@ -76,7 +76,9 @@ def test_neighbors_and_result_types_are_exported_from_store() -> None:
 
 def test_result_carries_tuple_shaped_nodes_and_edges(backend) -> None:
     _seed(backend, _dataset())
-    result = _bfs(backend, ["a"], scope=_PUBLIC, depth=1, max_nodes=20)
+    # depth=2 walks the whole dataset out, so this stays a pure shape test with
+    # nothing cut by either bound
+    result = _bfs(backend, ["a"], scope=_PUBLIC, depth=2, max_nodes=20)
     assert isinstance(result, NeighborsResult)
     # nodes are (envelope, depth, via) — unpackable *and* attribute-addressable
     envelope, depth, via = result.nodes[0]
@@ -227,19 +229,60 @@ def test_private_target_and_dangling_target_are_byte_identical(backend) -> None:
 
 
 def test_depth_zero_returns_seeds_only_and_is_not_truncated(backend) -> None:
+    """The one documented exception: 'a' HAS admissible links, and still no flag."""
     _seed(backend, _dataset())
     result = _bfs(backend, ["a"], scope=_PUBLIC, depth=0, max_nodes=20)
     assert _ids(result) == ["a"]
     assert _edges(result) == []
-    # "you asked for no walk, so nothing was cut"
+    # "you asked for no walk, so nothing was cut" — deliberate asymmetry with the
+    # depth>=1 frontier rule below
     assert result.truncated is False
 
 
-def test_depth_bounds_hop_distance_without_truncating(backend) -> None:
+def test_depth_bound_reports_the_material_it_cut(backend) -> None:
     _seed(backend, _dataset())
     result = _bfs(backend, ["a"], scope=_PUBLIC, depth=1, max_nodes=20)
     assert _ids(result) == ["a", "b", "c", "d"]  # 'e' is two hops out
-    assert result.truncated is False  # the depth horizon is the caller's ask, not a cut
+    # 'e' is real and servable, so the horizon cut genuinely admissible material
+    assert result.truncated is True
+
+
+def test_depth_bound_with_nothing_beyond_the_frontier_is_not_truncated(backend) -> None:
+    _seed(backend, _dataset())
+    result = _bfs(backend, ["a"], scope=_PUBLIC, depth=2, max_nodes=20)
+    assert _ids(result) == ["a", "b", "c", "d", "e"]  # the whole reachable set
+    assert result.truncated is False  # the walk ran out before the bound did
+
+
+def test_depth_frontier_dangling_target_never_flips_truncated(backend) -> None:
+    backend.upsert(Envelope(id="a", content="alpha", metadata={"links": ["b"]}))
+    backend.upsert(Envelope(id="b", content="bravo", metadata={"links": ["ghost"]}))
+    result = _bfs(backend, ["a"], scope=_PUBLIC, depth=1, max_nodes=20)
+    assert _ids(result) == ["a", "b"]
+    # the only thing beyond the horizon does not exist — cutting before it cuts nothing
+    assert result.truncated is False
+
+
+def test_depth_frontier_private_target_never_flips_truncated(backend) -> None:
+    """The no-side-channel property has to survive at the horizon too."""
+    backend.upsert(Envelope(id="a", content="alpha", metadata={"links": ["b"]}))
+    backend.upsert(Envelope(id="b", content="bravo", metadata={"links": ["priv"]}))
+    backend.upsert(Envelope(id="priv", content="secret", scope=_VAULT))
+    result = _bfs(backend, ["a"], scope=_PUBLIC, depth=1, max_nodes=20)
+    assert _ids(result) == ["a", "b"]
+    # a truncated=true here would announce that 'priv' exists
+    assert result.truncated is False
+    # non-vacuous: the very same walk in the vault scope DOES report the cut
+    assert _bfs(backend, ["a"], scope=_VAULT, depth=1, max_nodes=20).truncated is True
+
+
+def test_depth_frontier_edge_back_into_a_visited_node_is_not_a_cut(backend) -> None:
+    backend.upsert(Envelope(id="a", content="alpha", metadata={"links": ["b"]}))
+    backend.upsert(Envelope(id="b", content="bravo", metadata={"links": ["a"]}))
+    result = _bfs(backend, ["a"], scope=_PUBLIC, depth=1, max_nodes=20)
+    assert _ids(result) == ["a", "b"]
+    # 'b' points only back at an already-returned node: nothing was withheld
+    assert result.truncated is False
 
 
 def test_truncated_fires_when_an_admissible_node_is_cut(backend) -> None:
@@ -427,7 +470,7 @@ def test_wrapper_resolves_the_default_files_backend(files_env: str) -> None:
     store.put(Envelope(id="c", content="charlie"))
     result = store.neighbors(["a"])
     assert [n.envelope.id for n in result.nodes] == ["a", "b"]  # default depth 1
-    assert result.truncated is False
+    assert result.truncated is True  # 'c' sits one hop past the default horizon
 
 
 def test_wrapper_default_bounds_are_one_hop_and_twenty_nodes() -> None:
