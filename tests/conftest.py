@@ -10,11 +10,22 @@ The neo4j fake classifies queries against the adapter's own query *constants*
 labeled upsert (``SET d:<Label>``) has no constant to match on, so it is
 recognised by pattern and its remainder is asserted **equal** to
 ``_neo4j_mod._UPSERT_TAIL`` — the fake breaks loudly if the production Cypher tail
-ever drifts.
+ever drifts. Cypher it does *not* recognise raises: an adapter that starts issuing
+an unmodelled query fails here rather than silently reading an empty result.
+
+The neo4j fake is a small **graph**, not a key-value store: ``_store`` holds nodes
+by id and ``_edges`` holds ``(src, rel, dst)`` relationship triples, so the edge
+projection (issue #20) is observable. It also models an explicit **write
+transaction**: ``session.begin_transaction()`` returns a snapshot-isolated
+transaction whose mutations land on a private copy and become visible only on
+``commit()``. That is what makes the adapter's atomicity claim provable offline —
+a fault injected mid-upsert (via the ``fail_on`` hook) must leave the committed
+graph untouched.
 """
 
 from __future__ import annotations
 
+import copy
 import re
 from types import SimpleNamespace
 
@@ -102,21 +113,37 @@ _UPSERT_RE = re.compile(
     r"(?:SET d:([A-Za-z][A-Za-z0-9_]{0,63}) )?"
 )
 
+# The edge-projection Cypher, keyed by the adapter's own constants: every prune /
+# merge query maps to (relationship type, operation). Built from `_EDGE_SPECS`, so
+# adding a relationship type to the adapter extends the fake automatically — and
+# rewording an existing query makes it unrecognised, which now raises.
+_EDGE_OPS: dict[str, tuple[str, str]] = {
+    query: (rel, op)
+    for rel, prune, merge in _neo4j_mod._EDGE_SPECS
+    for query, op in ((prune, "prune"), (merge, "merge"))
+}
 
-class _FakeNeo4jSession:
-    def __init__(self, store: dict[str, dict]) -> None:
-        self._store = store
 
-    def __enter__(self) -> "_FakeNeo4jSession":
-        return self
+class _FakeCypher:
+    """Runs the adapter's recognised Cypher against a (nodes, edges) graph pair.
 
-    def __exit__(self, *_exc) -> bool:  # noqa: ANN002
-        return False
+    Shared by the autocommit session and the write transaction so both classify
+    queries identically — and both mutate whichever graph copy they were handed.
+    """
+
+    def __init__(self, driver, nodes: dict[str, dict], edges: set) -> None:  # noqa: ANN001
+        self._driver = driver
+        self._store = nodes
+        self._edges = edges
+
+    # -- graph mutations -------------------------------------------------
 
     def _store_node(self, params: dict, labels: list[str]) -> None:
         # `_labels` is underscore-prefixed bookkeeping: `_node_to_envelope` reads
         # only its explicit node keys (id/content/hash/type/metadata/scope_*), so
-        # this extra key never perturbs readback.
+        # this extra key never perturbs readback. Rebuilding the dict from params
+        # also drops any `placeholder` marker — the production tail's
+        # `SET d.placeholder = null`.
         self._store[params["id"]] = {
             "id": params["id"],
             "content": params["content"],
@@ -140,7 +167,37 @@ class _FakeNeo4jSession:
             labels.append(set_label)
         self._store_node(params, labels)
 
-    def run(self, query: str, params: dict):  # noqa: ANN001
+    def _detach_delete(self, node_id: str) -> bool:
+        """DETACH DELETE: drop the node *and* every relationship incident to it."""
+        existed = self._store.pop(node_id, None) is not None
+        for edge in [e for e in self._edges if node_id in (e[0], e[2])]:
+            self._edges.discard(edge)
+        return existed
+
+    def _apply_edge_op(self, rel: str, op: str, params: dict) -> None:
+        src, targets = params["id"], params["targets"]
+        if src not in self._store:
+            # Both queries open with `MATCH (d:Document {id: $id})`: no node, no
+            # rows, nothing happens (and a nonexistent node has no edges anyway).
+            return
+        if op == "prune":
+            stale = [e for e in self._edges if e[0] == src and e[1] == rel and e[2] not in targets]
+            for edge in stale:
+                self._edges.discard(edge)
+            return
+        for tid in targets:
+            if tid not in self._store:
+                # MERGE (t:Document {id: tid}) ON CREATE SET t.placeholder = true
+                self._store[tid] = {"id": tid, "placeholder": True, "_labels": ["Document"]}
+            self._edges.add((src, rel, tid))
+
+    # -- query classification --------------------------------------------
+
+    def run(self, query: str, params: dict | None = None):  # noqa: ANN201
+        params = params or {}
+        self._driver.queries.append((query, params))
+        if self._driver.fail_on is not None and self._driver.fail_on(query):
+            raise RuntimeError("injected fault")
         upsert = _UPSERT_RE.match(query)
         if upsert is not None:
             # Lock-step: the tail after the (optional) label clauses must be exactly
@@ -148,34 +205,105 @@ class _FakeNeo4jSession:
             assert query[upsert.end() :] == _neo4j_mod._UPSERT_TAIL
             self._apply_upsert(params, upsert.group(1), upsert.group(2))
             return [{"d.id": params["id"]}]
+        edge_op = _EDGE_OPS.get(query)
+        if edge_op is not None:
+            self._apply_edge_op(edge_op[0], edge_op[1], params)
+            return []
         if query == _neo4j_mod._MATCH_ONE:
             node = self._store.get(params["id"])
             return [{"d": node}] if node is not None else []
         if query == _neo4j_mod._MATCH_ALL:
             return [{"d": node} for node in self._store.values()]
         if query == _neo4j_mod._DELETE:
-            existed = self._store.pop(params["id"], None) is not None
-            return [{"deleted": 1 if existed else 0}]
+            return [{"deleted": 1 if self._detach_delete(params["id"]) else 0}]
         if query == _neo4j_mod._DEDUP_BY_HASH:
+            # `.get` not `[]`: a placeholder node has no hash/scope properties at
+            # all, and must never match the dedup pattern.
             to_del = [
                 k
                 for k, n in self._store.items()
-                if n["hash"] == params["hash"]
-                and n["scope_name"] == params["scope_name"]
-                and n["scope_visibility"] == params["scope_visibility"]
+                if n.get("hash") == params["hash"]
+                and n.get("scope_name") == params["scope_name"]
+                and n.get("scope_visibility") == params["scope_visibility"]
             ]
             for k in to_del:
-                del self._store[k]
+                self._detach_delete(k)
             return []
-        return []
+        raise AssertionError(f"fake neo4j got unrecognised Cypher: {query!r}")
+
+
+class _FakeNeo4jTx(_FakeCypher):
+    """A snapshot-isolated explicit write transaction.
+
+    Mutations land on a private copy of the graph and become visible only on
+    ``commit()``; ``close()`` on an uncommitted transaction discards them, and (as
+    in the real driver) is a no-op once committed. That is enough to *prove* the
+    adapter's atomicity claim rather than assert it: a fault part-way through the
+    upsert leaves the committed graph exactly as it was.
+    """
+
+    def __init__(self, driver) -> None:  # noqa: ANN001
+        super().__init__(driver, copy.deepcopy(driver._store), set(driver._edges))
+        self.committed = False
+        self.closed = False
+
+    def commit(self) -> None:
+        assert not self.closed, "commit() on a closed transaction"
+        # Mutate the driver's dict/set in place so tests holding a reference to
+        # `driver._store` keep seeing the live committed graph.
+        self._driver._store.clear()
+        self._driver._store.update(self._store)
+        self._driver._edges.clear()
+        self._driver._edges.update(self._edges)
+        self.committed = True
+        self.closed = True
+
+    def rollback(self) -> None:
+        self.closed = True
+
+    def close(self) -> None:
+        # Discards the buffered mutations unless commit() already applied them.
+        self.closed = True
+
+
+class _FakeNeo4jSession(_FakeCypher):
+    """Autocommit session: reads and single-statement writes hit the live graph."""
+
+    def __init__(self, driver) -> None:  # noqa: ANN001
+        super().__init__(driver, driver._store, driver._edges)
+
+    def __enter__(self) -> "_FakeNeo4jSession":
+        return self
+
+    def __exit__(self, *_exc) -> bool:  # noqa: ANN002
+        return False
+
+    def begin_transaction(self) -> _FakeNeo4jTx:
+        tx = _FakeNeo4jTx(self._driver)
+        self._driver.transactions.append(tx)
+        return tx
 
 
 class FakeNeo4jDriver:
+    """An in-memory graph: nodes by id plus (src, rel, dst) relationship triples."""
+
     def __init__(self) -> None:
         self._store: dict[str, dict] = {}
+        self._edges: set[tuple[str, str, str]] = set()
+        # Recorded Cypher, in order — lets a test assert *which* statements ran
+        # (and that no caller data ever reached the query text).
+        self.queries: list[tuple[str, dict]] = []
+        self.transactions: list[_FakeNeo4jTx] = []
+        # Test hook: a predicate over the Cypher text. The first query it matches
+        # raises, injecting a fault at a chosen point in a write.
+        self.fail_on = None
 
     def session(self) -> _FakeNeo4jSession:
-        return _FakeNeo4jSession(self._store)
+        return _FakeNeo4jSession(self)
+
+    def edges(self) -> set[tuple[str, str, str]]:
+        """The committed relationship triples — the fake's graph state."""
+        return set(self._edges)
 
     def close(self) -> None:  # pragma: no cover - parity with the real driver
         pass
