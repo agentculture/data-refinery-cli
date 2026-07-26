@@ -48,6 +48,8 @@ uv run data-refinery store get a --json
 uv run data-refinery store list --json
 uv run data-refinery store list --type memory --json   # filter by envelope type
 uv run data-refinery store migrate --json      # re-canonicalise own JSONL (idempotent)
+echo '{"id":"a","content":"hi","metadata":{"links":["b"]}}' | uv run data-refinery store put --json
+uv run data-refinery store neighbors a --depth 2 --json   # bounded graph traversal
 uv run data-refinery integrity --json          # hash matches content?
 uv run data-refinery dedup --json              # collapse same-hash dups (idempotent)
 echo '{"id":"a","content":"x"}' | uv run data-refinery validate --json
@@ -77,6 +79,7 @@ store.put(env, backend="files", base_dir="/path/to/store", write_gitignore=True)
 | `stack up\|down\|status` | Manage the storage substrate (mongo + neo4j) via docker compose. |
 | `store put\|get\|list` | Put/get/list opaque envelopes (`--backend files\|mongo\|neo4j`). |
 | `store migrate` | Re-canonicalise the store's own Envelope-JSONL (atomic, idempotent); consumers import `store.migrate(transform)` to upgrade a legacy store. |
+| `store neighbors <id...>` | Bounded, scope-filtered graph traversal from one or more seed ids (`--depth`/`--max-nodes`); works on every backend. |
 | `validate` | Check envelope shape for JSON piped on stdin. |
 | `dedup` | Collapse same-hash-same-scope duplicates in the store (idempotent). |
 | `integrity` | Check every stored hash matches `sha256(content)`. |
@@ -95,6 +98,16 @@ public-scope fetch, across every backend. `type` (default `document`) describes
 *what the record is* and is orthogonal to `scope`: scope isolates, type
 describes; type never affects dedup or privacy. The `neo4j` backend also projects
 a derived node label from the type (e.g. `type="memory"` → `:Document:Memory`).
+
+`store neighbors` walks the graph shape hiding in that same opaque `metadata` —
+`links` (a list of ids) and `supersedes` (one id) — breadth-first, bounded by
+`--depth`/`--max-nodes`, returning nodes (with hop depth + the relation they
+arrived by), an edge list, and an honest `truncated` flag. One shared traversal
+serves every backend; on `neo4j` those same `links`/`supersedes` keys are
+additionally projected as real `LINKS_TO`/`SUPERSEDES` relationships, reconciled
+on every upsert. The scope no-leak invariant holds at every hop — seeds
+included — so a private or nonexistent target is indistinguishable in the
+output. See [`docs/contract.md`](docs/contract.md) for the full pinned shape.
 
 Every command supports `--json`. Results go to stdout, errors/diagnostics to
 stderr (never mixed). Exit codes: `0` success, `1` user error, `2` environment

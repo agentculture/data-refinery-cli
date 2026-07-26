@@ -184,6 +184,9 @@ automatically when omitted. `type` describes *what the record is* (default
   Envelope-JSONL (re-validate each line, re-fill a missing hash, rewrite
   atomically per file). A self-heal / format-version pass; idempotent (a second
   run rewrites nothing). `--dry-run` reports without writing.
+- `data-refinery store neighbors <id...>` — bounded, scope-filtered graph
+  traversal from one or more seed ids (issue #20). See
+  `data-refinery explain store neighbors` for the full contract.
 
 ## Backends & scope
 
@@ -216,6 +219,84 @@ data-refinery's own format only. Only the `files` backend migrates today;
     data-refinery store get a --json
     data-refinery store list --scope vault --visibility private --json
     data-refinery store migrate --dry-run --json
+"""
+
+_STORE_NEIGHBORS = """\
+# data-refinery store neighbors
+
+Bounded, scope-filtered graph traversal (issue #20) from one or more seed
+envelope ids: a breadth-first walk over the opaque graph-shaped metadata keys
+every envelope may carry — `metadata["links"]` (a list of ids) and
+`metadata["supersedes"]` (a single id). data-refinery never interprets what a
+link *means*; it only walks it.
+
+**One shared BFS serves every backend** (`files`, `mongo`, `neo4j`) through the
+backend's own scope-filtered `get` — so, unlike `store migrate` (which exits
+`1` for an unsupported backend), `store neighbors` has **no** unsupported-backend
+gate. The only failure path is the optional driver being absent for
+`mongo`/`neo4j`, which exits `2` with an install `hint:`.
+
+## Usage
+
+    data-refinery store neighbors <id> [<id>...] [--depth N] [--max-nodes N]
+        [--scope <name>] [--visibility public|private]
+        [--backend files|mongo|neo4j] [--json]
+
+Defaults: `--depth 1`, `--max-nodes 20` — `DEFAULT_DEPTH` / `DEFAULT_MAX_NODES`
+in `data_refinery.store.neighbors`, single-sourced there for both the CLI and
+the library. A negative `--depth`/`--max-nodes` exits `1` with a hint, in both
+`--json` and text mode.
+
+## `--json` shape (`NeighborsResult.to_dict()`)
+
+```json
+{"nodes": [{"envelope": {"id": "...", "type": "document", "hash": "...",
+                         "content": "...",
+                         "scope": {"name": "...", "visibility": "public|private"},
+                         "metadata": {}},
+            "depth": 0, "via": null}],
+ "edges": [{"src": "...", "rel": "LINKS_TO|SUPERSEDES", "dst": "..."}],
+ "truncated": false}
+```
+
+`via` is `null` for a seed, otherwise the relation (`LINKS_TO`/`SUPERSEDES`) it
+was reached by. Nodes are in discovery order (breadth-first); for a given
+node, its `links` are walked in list order, then its `supersedes`.
+
+## Scope no-leak
+
+Every hop — seeds included — resolves through the backend's `can_serve`-filtered
+read. A node the scope cannot serve is a dead end: never returned, and never
+traversed through (so nothing beyond it is reachable either). Edges appear only
+between two nodes that are both in the result, so a link to a private target
+and a link to a nonexistent id produce byte-identical output — no edge, no
+marker, no count difference — the edge list can never confirm a private record
+exists.
+
+## Truncation
+
+`truncated` means a bound cut *genuinely admissible* material — resolved and
+found servable, then cut. **Both** bounds report their cut: `max_nodes` (the
+node budget; seeds are exempt from it) and the `depth` horizon (every unvisited
+out-edge one hop beyond the walk is resolved and admission-tested before the
+flag is set, the same discipline). A dangling id or a scope-rejected record
+never flips the flag — that would itself announce a private record exists.
+**`--depth 0`** is the one documented exception: it means no walk was
+requested, so nothing was cut, and it never truncates.
+
+## Importable library API
+
+    from data_refinery.store import neighbors, NeighborsResult, NeighborNode, NeighborEdge
+    result = neighbors(["a", "b"], scope=..., depth=1, max_nodes=20, backend="files")
+
+`neighbors()` lands module-level, beside `migrate` — outside the 5-method
+`Backend` Protocol, since one shared BFS covers every backend.
+
+## Usage examples
+
+    data-refinery store neighbors a --json
+    data-refinery store neighbors a b --depth 2 --max-nodes 50 --json
+    data-refinery store neighbors a --scope vault --visibility private --json
 """
 
 _VALIDATE = """\
@@ -361,6 +442,7 @@ ENTRIES: dict[tuple[str, ...], str] = {
     ("store", "get"): _STORE,
     ("store", "list"): _STORE,
     ("store", "migrate"): _STORE,
+    ("store", "neighbors"): _STORE_NEIGHBORS,
     ("store", "overview"): _STORE,
     ("validate",): _VALIDATE,
     ("dedup",): _DEDUP,

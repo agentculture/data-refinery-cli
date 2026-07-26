@@ -6,8 +6,9 @@ shape, exit-code meaning, or the image tag scheme requires a **version bump** in
 [`pyproject.toml`](../pyproject.toml) (the `version-check` CI job enforces a bump
 on every PR).
 
-- **Contract version:** `5` (adds the typed-envelope `type` axis + derived
-  neo4j node label; issue #18).
+- **Contract version:** `6` (adds `store neighbors` — bounded, scope-filtered
+  graph traversal — plus the neo4j `LINKS_TO`/`SUPERSEDES` edge projection;
+  issue #20).
 - **Package version pinned by a consumer:** see `pyproject.toml` `version`.
 
 ## Wave 1 — the storage stack (stable)
@@ -445,6 +446,229 @@ a pre-type canonical line is stamped without re-running the transform.
 
 New optional field (`type`) + new flags (`--type` on `store put`/`store list`) →
 a **minor** package bump; the contract version bumps `4` → `5`.
+
+## Wave 5 — graph edges & bounded traversal (stable)
+
+`store neighbors` (issue #20) is data-refinery's answer to a consumer that
+wants to walk the graph shape already hiding in the opaque envelope
+`metadata`: `links` (a list of ids) and `supersedes` (one id). data-refinery
+never interprets what a link *means* — that stays the consumer's semantics —
+it only walks it, mechanically, which is why the walk lives on this side of
+the #8 storage boundary: a consumer asks for a neighbourhood and never
+hand-rolls a traversal against storage internals (Cypher, file layout, or
+node labels). This is the section that upgrades eidetic-cli's composite recall
+bundle (eidetic-cli#37) from a client-side degrade to full tiers, entirely
+through `data_refinery.store` imports.
+
+This section is deliberately both **verb-level** (a brand-new `store neighbors`
+CLI verb + importable primitive, in the same shape as Wave 3's `store migrate`)
+and **shape-level** (a new pinned `--json` result shape, plus new neo4j write
+behavior for the existing `store put`) — it is documented as one `Wave`
+section rather than split into a separate `Contract` section, because every
+piece of it is new surface introduced by this one issue, not a shape change
+layered onto an already-documented verb (contrast Contract 5, which changed
+the *existing* envelope shape without adding a verb).
+
+### Importable primitive
+
+```python
+from data_refinery.store import neighbors, NeighborsResult, NeighborNode, NeighborEdge
+
+result = neighbors(["a", "b"], scope=..., depth=1, max_nodes=20, backend="files")
+```
+
+`neighbors(seed_ids, *, scope, depth, max_nodes, backend, **kwargs) ->
+NeighborsResult` is exported alongside `NeighborsResult`, `NeighborNode`, and
+`NeighborEdge`. It lands **module-level, beside `migrate`** — outside the
+5-method `Backend` Protocol — because one shared breadth-first walk serves
+every backend through the backend's own scope-filtered `get`; there is no
+per-backend traversal to standardize into the Protocol.
+
+### `data-refinery store neighbors` verb
+
+```text
+data-refinery store neighbors <id> [<id>...] [--depth N] [--max-nodes N]
+    [--scope <name>] [--visibility public|private]
+    [--backend files|mongo|neo4j] [--json]
+```
+
+Defaults — `--depth 1`, `--max-nodes 20` — come from `DEFAULT_DEPTH` /
+`DEFAULT_MAX_NODES` in `data_refinery.store.neighbors`, single-sourced there
+for both the CLI default and the library default. A negative `--depth` or
+`--max-nodes` exits `1` with a hint, in both `--json` and text mode.
+
+**No unsupported-backend gate — deliberately unlike `store migrate`.**
+`store migrate` exits `1` for `mongo`/`neo4j` (files granularity only, a real
+capability gap). `store neighbors` has no such gate: the shared BFS is a full
+function on every backend via `get`, so `--backend mongo|neo4j` works exactly
+like `files`. The **only** failure path is the optional driver being absent,
+which surfaces from the backend resolver as a structured `CliError` with
+**exit code `2`** and an install `hint:` — never exit `1`, and never a
+traceback. A reader coming from `store migrate`'s exit-1 convention should not
+assume the same gate applies here; it does not.
+
+### `--json` shape (`NeighborsResult.to_dict()`)
+
+```json
+{"nodes": [{"envelope": {"id": "...", "type": "document", "hash": "...",
+                         "content": "...",
+                         "scope": {"name": "...", "visibility": "public|private"},
+                         "metadata": {}},
+            "depth": 0, "via": null}],
+ "edges": [{"src": "...", "rel": "LINKS_TO|SUPERSEDES", "dst": "..."}],
+ "truncated": false}
+```
+
+`via` is `null` for a seed, otherwise the relation (`LINKS_TO`/`SUPERSEDES`) it
+was reached by. `nodes` are in discovery order — breadth-first, and for a
+given node its `links` are walked in list order, then its `supersedes`.
+
+### Truncation is honest about which bound cut, and never leaks existence
+
+`truncated` means a bound cut *genuinely admissible* material: a target was
+**resolved and found servable**, and only then cut. A dangling id or a
+scope-rejected target never flips it — flipping it on either would itself
+announce that a private record exists at the withheld id.
+
+**Both bounds report their cut:**
+
+- `max_nodes` — a budget over *discovered* nodes (seeds are exempt from it).
+  Exhausting it while a resolved, servable target is waiting sets the flag.
+- `depth` — the hop horizon. When the walk stops there, every unvisited
+  out-edge of the final frontier is resolved and admission-tested (the same
+  discipline as `max_nodes`), so a horizon that stopped short of real material
+  says so instead of cutting silently.
+
+**`--depth 0` is the one documented exception.** It returns the seeds with
+`truncated: false` even when admissible neighbours exist — depth `0` requests
+*no walk at all*, so nothing was cut. Do not read `depth` as "a horizon that
+never truncates" in general — that was an early, corrected misstatement of
+this rule; every `depth >= 1` walk *does* report a horizon cut when one
+genuinely occurred. Only `depth == 0` is exempt.
+
+### Scope no-leak, at every hop including the seeds
+
+Every hop — **seeds included** — resolves through the backend's
+`can_serve`-filtered read, exactly like `get`/`list` do today. A node the
+scope cannot serve is a dead end: it is not returned, and its own out-edges
+are never enqueued, so nothing beyond it is reachable either. A private seed
+therefore produces output byte-identical to a nonexistent seed — entry is hop
+zero, not an exemption.
+
+Edges appear in the result only **between two nodes that are both already
+in it**. A served node linking to a private target and a served node linking
+to a nonexistent id therefore produce byte-identical output — no edge, no
+marker, no count difference. (The served envelope's own `metadata` already
+exposes its raw link ids; the leakable bit an edge list could add is
+*existence-confirmation*, not the id itself — so this is the invariant that
+closes that side channel.)
+
+### neo4j: edges are a derived projection over `metadata`
+
+The neo4j backend additionally projects `metadata["links"]` /
+`metadata["supersedes"]` as real `LINKS_TO` / `SUPERSEDES` relationships
+between `:Document` nodes, at **every** `store put` — and *reconciles* them: a
+re-upsert removes edges its metadata no longer names, and an identical
+re-upsert changes nothing. Relationship types are fixed module-level literal
+constants (never interpolated from caller data) behind a validate-before-
+interpolate whitelist (`^[A-Z][A-Z_]{0,31}$`), narrower than the envelope
+`type` whitelist and mirroring the issue-18 label precedent; every id travels
+as a bound query parameter, never string-built into the query. The whole
+upsert — node write and edge reconcile together — runs in **one explicit
+write transaction**, so nothing ever observes a half-reconciled graph: a
+crashed or racing write leaves either the old or the new edge set, never a
+mix.
+
+**`metadata` remains the single source of truth.** Edges are a pure derived
+projection, never a place new data lives only once. The documented recovery
+path from any edge-projection bug is: **drop every `LINKS_TO`/`SUPERSEDES`
+relationship, then re-upsert every envelope** — the edge set that comes back
+is identical to the one before the drop, because it is rebuilt entirely from
+`metadata`.
+
+**Placeholders.** A link/supersedes target that has not been stored yet is
+`MERGE`d as a placeholder `:Document` node (`placeholder = true`, no other
+property) so the edge exists immediately, before its target arrives.
+Placeholders never surface as envelopes through `get`/`list`/`all`. When the
+real envelope for that id is later `put`, the same write fills it in **as an
+insert** — meaning the `{hash, scope}` dedup check still runs for it. This
+matters because the ordinary existing-id branch of `upsert` (a replace)
+deliberately *skips* dedup; treating a placeholder's fill-in as a replace
+would let a real envelope smuggle a duplicate hash past the dedup invariant
+unnoticed.
+
+### Two known characteristics (documented, not hidden)
+
+- **Orphan placeholders are not garbage-collected.** Pruning a stale edge
+  removes the relationship only; a placeholder node whose last inbound edge is
+  gone remains as a bare node afterward. This is harmless today — it is
+  invisible to every read path and carries no `hash`/`scope`, so dedup can
+  never match it — but it does accumulate over time. A GC pass is parked as a
+  follow-up alongside the later real-edge-read change (see Open / follow-up
+  below).
+- **Edge projection is not scope-aware at write time.** The neo4j graph can
+  contain a relationship whose target is a private node — the no-leak
+  guarantee above is enforced entirely at the **read** layer (`neighbors()`
+  re-applies `can_serve` before any node is returned or traversed through).
+  This is sound as built. It is, however, a constraint on future work: a
+  later native-Cypher traversal (replacing today's metadata-BFS with real
+  edge reads) must re-apply per-hop scope filtering deliberately — the graph
+  itself carries no privacy information, and cannot be assumed to.
+
+### Tier 3 — closed, not built
+
+The issue that requested this Wave also asked for persisted vector/chunk
+lines (a third tier, alongside edges and traversal). That tier is **closed by
+decision, not shipped as code** — permitted by issue #20's own "or a
+documented decision" acceptance clause. The decision, recorded here verbatim:
+
+> record text is the atomic citable unit — a record's text is a verbatim
+> quote/copy backup of its source, and anything LLM-written is degraded from
+> source.
+
+Because a chunk or an embedding is inherently a derived, LLM-adjacent
+transformation of the source text, persisting one would violate that
+citability guarantee. No persisted chunk/embedding shape ships anywhere in
+this change — no new on-disk file shape, no sidecar, no new field. The
+`mongo` backend's existing "no embeddings" docstring disclaimer already states
+this outcome and needed no revision.
+
+### Invariants the consumer can rely on
+
+- **No unsupported-backend gate.** `neighbors(backend=…)` succeeds on
+  `files`/`mongo`/`neo4j` alike; the only raised error is `CliError` code `2`
+  for a missing optional driver — never exit `1`.
+- **Scope no-leak at every hop, seeds included.** A private or nonexistent
+  node is indistinguishable as a seed, as a discovered node, and as an edge
+  target — never returned, never traversed through, never marked.
+- **Truncation is genuinely-cut-only.** `truncated` never flips on a dangling
+  or scope-rejected target; `depth == 0` never truncates, by definition (no
+  walk requested).
+- **Edges are derivable, never authoritative.** `metadata` is the only
+  source of graph structure; the neo4j edge set can always be rebuilt from it
+  (drop-all + re-upsert), and an identical re-upsert is a no-op.
+- **Placeholder fill-in preserves dedup.** A real envelope arriving at a
+  placeholder id still runs `{hash, scope}` dedup as an insert, so a
+  placeholder can never be used to smuggle a duplicate past that invariant.
+- **Cross-backend equivalence.** On the same dataset, `neighbors()` returns
+  the same node set, edge list, and `truncated` flag on `files`, `mongo`, and
+  `neo4j`.
+
+### Open / follow-up
+
+- **neo4j real-edge reads.** `neighbors()` v1 runs the same metadata-BFS on
+  every backend, including neo4j — so it needs no backfill for stores
+  populated before this version, and works identically today. A later change
+  may swap in native `LINKS_TO`/`SUPERSEDES` Cypher reads for neo4j under the
+  same `neighbors()` signature; when it lands, it must preserve per-hop scope
+  filtering deliberately (see "not scope-aware at write time" above), and a
+  placeholder/orphan GC pass belongs with it.
+
+### Semver
+
+A new verb (`store neighbors`) + a new pinned `--json` result shape + new
+neo4j write behavior (edge projection) on the existing `store put` → a
+**minor** package bump; the contract version bumps `5` → `6`.
 
 ## Versioning policy
 

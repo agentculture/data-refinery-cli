@@ -5,6 +5,15 @@ All notable changes to this project will be documented in this file.
 Format follows [Keep a Changelog](https://keepachangelog.com/). This project
 adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0.html).
 
+## [0.12.0] - 2026-07-26
+
+### Added
+
+- `data-refinery store neighbors <id...>` (issue #20): bounded, scope-filtered graph traversal from one or more seed ids — a breadth-first walk over the opaque `metadata["links"]`/`metadata["supersedes"]` edges. `--depth` (default 1) / `--max-nodes` (default 20), both single-sourced from `data_refinery.store.neighbors`. Importable as `data_refinery.store.neighbors(...)` (exported alongside `NeighborsResult`/`NeighborNode`/`NeighborEdge`), module-level beside `migrate`, outside the 5-method Backend Protocol. One shared BFS serves every backend, so unlike `store migrate` there is **no** unsupported-backend gate — the only failure path is a missing optional driver for mongo/neo4j, exit 2 with an install hint
+- neo4j backend now projects `metadata["links"]`/`metadata["supersedes"]` as real `LINKS_TO`/`SUPERSEDES` relationships between `:Document` nodes at every `store put`, reconciled on re-upsert (stale edges pruned, an identical re-upsert is a no-op); relationship types are fixed literal constants behind a validate-before-interpolate whitelist (`^[A-Z][A-Z_]{0,31}$`); the node write + edge reconcile run in one explicit write transaction so nothing observes a half-reconciled graph
+- neo4j: a link/supersedes target not yet stored is MERGEd as a placeholder `:Document` node (`placeholder=true`, no other property) so the edge exists before its target arrives; placeholders never surface as envelopes via get/list/all, and the real envelope's later arrival fills it in as an insert (so the {hash,scope} dedup invariant still runs, since the ordinary replace path skips it)
+- docs/contract.md Wave 5: the `store neighbors` JSON shape, default bounds, the truncation rule (both `max_nodes` and `depth` report their cut; `depth=0` never truncates), the neo4j edge-projection + placeholder conventions and their recovery path (drop-all + re-upsert), two documented known characteristics (orphan placeholders aren't GC'd; edge projection isn't scope-aware at write time — enforced at the read layer instead), and the tier-3 closure decision ("record text is the atomic citable unit") — contract version 5 to 6
+
 ## [0.11.0] - 2026-07-21
 
 ### Added

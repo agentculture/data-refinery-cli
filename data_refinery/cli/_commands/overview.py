@@ -32,6 +32,7 @@ _VERBS = [
     "doctor — check the agent-identity invariants",
     "stack up|down|status — manage the storage substrate (mongo + neo4j)",
     "store put|get|list — put/get/list opaque envelopes in the store",
+    "store neighbors <id...> — bounded, scope-filtered graph traversal from seed ids",
     "validate|dedup|integrity|freshness — data-quality checks over the store",
     "refine dataset|lineage — graded colleague work items to sloth-ready training data",
 ]
