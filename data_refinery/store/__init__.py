@@ -27,6 +27,12 @@ from data_refinery.store.envelope import (
     content_hash,
 )
 from data_refinery.store.migrate import migrate
+from data_refinery.store.neighbors import (
+    NeighborEdge,
+    NeighborNode,
+    NeighborsResult,
+    neighbors,
+)
 
 __all__ = [
     "Envelope",
@@ -41,6 +47,10 @@ __all__ = [
     "get",
     "list",
     "migrate",
+    "neighbors",
+    "NeighborsResult",
+    "NeighborNode",
+    "NeighborEdge",
 ]
 
 

@@ -1,0 +1,283 @@
+"""Bounded, scope-filtered graph traversal over the store's metadata edges.
+
+Graph structure lives in the envelope's opaque ``metadata`` bag: ``links`` is a
+list of id strings and ``supersedes`` is a single id string. data-refinery never
+interprets what those relations *mean* (that stays the consumer's semantics) — it
+only walks them, which is mechanical storage work and therefore this side of the
+boundary. A consumer asks for a neighbourhood; it never hand-rolls a walk against
+storage internals.
+
+**One BFS serves every backend** (no per-backend traversal): every hop resolves
+through the backend's own scope-filtered :meth:`Backend.get`, so the walk
+inherits the :func:`~data_refinery.store.envelope.can_serve` no-leak invariant
+from the same chokepoint ``get``/``list`` use. The unfiltered ``all()``
+maintenance path is **never** touched — using it would leak by construction. A
+driver-backed backend may later swap real-edge Cypher in underneath this
+signature; the cross-backend equivalence test is the guard for that change.
+
+Three properties are load-bearing, in order of how badly a regression hurts:
+
+1. **A scope-rejected node is a dead end.** It is not returned, and its own
+   edges are never enqueued — so nothing beyond it is reachable either. Seeds get
+   no exemption: entry is hop zero, not a bypass.
+2. **Nothing in the output confirms that a private record exists.** An edge is
+   emitted only between two *served* nodes, so a private target and a
+   nonexistent target produce byte-identical results — no edge, no marker, no
+   count difference, and no ``truncated`` flip. (The served envelope's own
+   metadata already exposes its raw link ids; the leakable bit is
+   existence-confirmation, not the id.)
+3. **``truncated`` is honest.** It means *genuinely admissible material was
+   actually cut* — set only after resolving a target and finding it servable but
+   over budget. A dangling or scope-rejected target never flips it, or the flag
+   would itself become the side channel.
+
+Bounds split by role: ``depth`` is the caller's stated **horizon** (asking for
+one hop means material two hops out was never requested, so it was not "cut" —
+hence ``depth=0`` returns the seeds with ``truncated=False``), while
+``max_nodes`` is a **budget** over *discovered* nodes that can cut material the
+caller did ask for (seeds never count against it).
+"""
+
+from __future__ import annotations
+
+from dataclasses import dataclass
+from typing import Any, Iterable, NamedTuple
+
+from data_refinery.store.backend import DEFAULT_BACKEND, Backend, get_backend
+from data_refinery.store.envelope import DEFAULT_SCOPE, Envelope, Scope
+
+# Relationship tokens. Literal constants, never interpolated from caller data.
+# The neo4j adapter deliberately declares its own Cypher-side constants with the
+# same literal values — it owns its query vocabulary, and this module must not
+# reach into an optional-dependency backend to name its relations.
+REL_LINKS_TO = "LINKS_TO"
+REL_SUPERSEDES = "SUPERSEDES"
+
+# The metadata keys the edges are read from (opaque to data-refinery otherwise).
+LINKS_KEY = "links"
+SUPERSEDES_KEY = "supersedes"
+
+# Documented defaults — the CLI verb and docs/contract.md pin these.
+DEFAULT_DEPTH = 1
+DEFAULT_MAX_NODES = 20
+
+
+class NeighborNode(NamedTuple):
+    """A served envelope with its hop distance and the relation it arrived by.
+
+    A :class:`~typing.NamedTuple` so the contract reads as ``(envelope, depth,
+    via)`` *and* survives attribute access (``node.envelope``) — the shape the
+    consumer's traversal node maps from directly.
+    """
+
+    envelope: Envelope
+    depth: int
+    via: str | None  # None for a seed; otherwise LINKS_TO / SUPERSEDES
+
+    def to_dict(self) -> dict[str, Any]:
+        return {"envelope": self.envelope.to_dict(), "depth": self.depth, "via": self.via}
+
+
+class NeighborEdge(NamedTuple):
+    """A ``(src, rel, dst)`` edge between two nodes that are both in the result."""
+
+    src: str
+    rel: str
+    dst: str
+
+    def to_dict(self) -> dict[str, Any]:
+        return {"src": self.src, "rel": self.rel, "dst": self.dst}
+
+
+@dataclass(frozen=True)
+class NeighborsResult:
+    """The neighbourhood: nodes in discovery order, edges, and an honest flag."""
+
+    nodes: list[NeighborNode]
+    edges: list[NeighborEdge]
+    truncated: bool
+
+    def to_dict(self) -> dict[str, Any]:
+        """The pinned JSON shape (``store neighbors --json`` emits exactly this)."""
+        return {
+            "nodes": [node.to_dict() for node in self.nodes],
+            "edges": [edge.to_dict() for edge in self.edges],
+            "truncated": self.truncated,
+        }
+
+
+def _out_edges(envelope: Envelope) -> list[tuple[str, str]]:
+    """Read ``(rel, target_id)`` pairs off *envelope*'s metadata, tolerantly.
+
+    ``metadata`` is an opaque free dict, so every shape is possible: the keys may
+    be absent, ``None``, or the wrong type. All of that means **no edges** — this
+    never raises. A part-bad ``links`` list keeps its valid string members rather
+    than dropping the whole list. Deterministic order: ``links`` in list order,
+    then ``supersedes``.
+    """
+    metadata = envelope.metadata
+    if not isinstance(metadata, dict):  # defensive: Envelope already coerces this
+        return []
+    out: list[tuple[str, str]] = []
+    links = metadata.get(LINKS_KEY)
+    # `list` only, deliberately: a bare string is iterable and would otherwise
+    # decompose into one bogus single-character edge per character.
+    if isinstance(links, list):
+        for value in links:
+            if isinstance(value, str) and value:
+                out.append((REL_LINKS_TO, value))
+    supersedes = metadata.get(SUPERSEDES_KEY)
+    if isinstance(supersedes, str) and supersedes:
+        out.append((REL_SUPERSEDES, supersedes))
+    return out
+
+
+def _normalize_seeds(seed_ids: Iterable[str] | str) -> list[str]:
+    """Order-preserving de-duplication of the seed ids.
+
+    A bare string is treated as a single id rather than iterated character by
+    character — the same footgun ``_out_edges`` guards against.
+    """
+    if isinstance(seed_ids, str):
+        seed_ids = [seed_ids]
+    seen: set[str] = set()
+    out: list[str] = []
+    for seed in seed_ids:
+        if isinstance(seed, str) and seed and seed not in seen:
+            seen.add(seed)
+            out.append(seed)
+    return out
+
+
+def _bfs(
+    backend: Backend,
+    seed_ids: Iterable[str] | str,
+    *,
+    scope: Scope = DEFAULT_SCOPE,
+    depth: int = DEFAULT_DEPTH,
+    max_nodes: int = DEFAULT_MAX_NODES,
+) -> NeighborsResult:
+    """Walk *backend* from *seed_ids*, breadth-first, within the stated bounds.
+
+    The engine, taking an already-built backend — :func:`neighbors` is the public
+    wrapper that resolves one by name. Split so the traversal can be exercised
+    against an injected backend (offline fakes, no driver, no network).
+
+    Negative bounds are clamped to zero: the CLI validates and rejects them with
+    an exit-1 hint, and clamping here guarantees a negative can never be *read*
+    as "unbounded" by a library caller that skipped that gate.
+    """
+    depth = max(0, depth)
+    max_nodes = max(0, max_nodes)
+
+    nodes: list[NeighborNode] = []
+    edges: list[NeighborEdge] = []
+    seen_edges: set[tuple[str, str, str]] = set()
+    served: set[str] = set()  # ids already returned in `nodes` (the visited set)
+    unservable: set[str] = set()  # resolved to nothing (missing OR scope-rejected)
+    truncated = False
+    discovered = 0  # nodes found by walking; seeds are exempt from max_nodes
+
+    # Hop zero. A seed the scope cannot serve is dropped exactly like a discovered
+    # node would be — and is therefore never expanded.
+    frontier: list[NeighborNode] = []
+    for seed in _normalize_seeds(seed_ids):  # already unique, so no re-check here
+        envelope = backend.get(seed, scope)
+        if envelope is None:
+            unservable.add(seed)
+            continue
+        node = NeighborNode(envelope, 0, None)
+        served.add(seed)
+        nodes.append(node)
+        frontier.append(node)
+
+    hop = 0
+    while frontier and hop < depth:
+        next_frontier: list[NeighborNode] = []
+        for node in frontier:
+            src = node.envelope.id
+            for rel, dst in _out_edges(node.envelope):
+                if dst in served:
+                    # Already returned (a cycle, a self-link, a diamond, or a
+                    # seed): report the edge, but never re-add the node.
+                    _add_edge(edges, seen_edges, src, rel, dst)
+                    continue
+                if dst in unservable:
+                    continue  # dead end, indistinguishable from a missing id
+                if truncated:
+                    # The budget is already spent and the flag already set, so
+                    # resolving further targets cannot change the output: an
+                    # over-budget target yields no node, hence no edge either.
+                    continue
+                target = backend.get(dst, scope)
+                if target is None:
+                    # Missing or scope-rejected — a dead end. Deliberately NOT a
+                    # truncation: nothing admissible was withheld.
+                    unservable.add(dst)
+                    continue
+                if discovered >= max_nodes:
+                    # Resolved and servable, i.e. genuinely admissible material
+                    # actually cut. This is the only thing that sets the flag.
+                    truncated = True
+                    continue
+                found = NeighborNode(target, hop + 1, rel)
+                served.add(dst)
+                discovered += 1
+                nodes.append(found)
+                next_frontier.append(found)
+                _add_edge(edges, seen_edges, src, rel, dst)
+        frontier = next_frontier
+        hop += 1
+
+    return NeighborsResult(nodes=nodes, edges=edges, truncated=truncated)
+
+
+def _add_edge(
+    edges: list[NeighborEdge],
+    seen: set[tuple[str, str, str]],
+    src: str,
+    rel: str,
+    dst: str,
+) -> None:
+    """Append ``(src, rel, dst)`` once — a repeated link id is one edge.
+
+    Matches what an edge-projecting backend would hold (a ``MERGE`` collapses a
+    duplicated link id into a single relationship), so the cross-backend
+    equivalence guarantee survives a later real-edge implementation.
+    """
+    key = (src, rel, dst)
+    if key not in seen:
+        seen.add(key)
+        edges.append(NeighborEdge(src, rel, dst))
+
+
+def neighbors(
+    seed_ids: Iterable[str] | str,
+    *,
+    scope: Scope = DEFAULT_SCOPE,
+    depth: int = DEFAULT_DEPTH,
+    max_nodes: int = DEFAULT_MAX_NODES,
+    backend: str = DEFAULT_BACKEND,
+    **kwargs: object,
+) -> NeighborsResult:
+    """Return the bounded neighbourhood of *seed_ids* visible to *scope*.
+
+    Walks ``metadata['links']`` / ``metadata['supersedes']`` breadth-first from
+    every seed, up to *depth* hops and *max_nodes* discovered nodes (seeds are
+    exempt from the budget). Every hop — seeds included — is resolved through the
+    backend's scope-filtered read, so a node the scope cannot serve is a dead end
+    that is neither returned nor traversed through, and no edge to it appears.
+
+    Works on every backend (``files`` is dependency-free and needs nothing);
+    there is **no** unsupported-backend gate. The only failure path is the
+    optional driver being absent for ``mongo``/``neo4j``, which surfaces from the
+    backend resolver as a structured :class:`CliError` with code 2 and an install
+    ``hint:``.
+    """
+    return _bfs(
+        get_backend(backend, **kwargs),
+        seed_ids,
+        scope=scope,
+        depth=depth,
+        max_nodes=max_nodes,
+    )
